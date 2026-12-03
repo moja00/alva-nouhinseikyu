@@ -23,7 +23,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
 
-  <link rel="stylesheet" href="css/style.css?v=20261203_estimate_serial_guard">
+  <link rel="stylesheet" href="css/style.css?v=20261203_client_name_ui">
   <link rel="stylesheet" href="css/print.css?v=20261118_print_pagebreak_fix" media="print">
   <!-- ブラウザ内AI文字認識（OCR）エンジン -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
@@ -343,7 +343,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.03-estimate-serial-guard</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.03-client-name-ui</span>
         </div>
       </div>
 
@@ -736,28 +736,36 @@
               </span>
             </div>
 
-            <div class="form-row">
-              <div class="form-group" style="grid-column: span 1.5;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                  <label class="form-label" for="inputClientName" style="margin-bottom: 0;">取引先 会社名 / 屋号</label>
-                  <button type="button" id="btnSelectClientFromMaster" class="btn btn-outline btn-xs"
-                    onclick="window.openClientMasterModal &amp;&amp; window.openClientMasterModal('customer')"
-                    style="font-size: 0.7rem; padding: 2px 7px; color: var(--primary); border-color: var(--primary);"
-                    title="取引先マスタから選択して一発入力">
-                    🏢 マスタから選択
-                  </button>
-                </div>
-                <input type="text" id="inputClientName" class="form-input" placeholder="例: 株式会社サンプル"
-                  list="clientMasterDatalist" autocomplete="off">
-                <datalist id="clientMasterDatalist"></datalist>
+            <div class="form-group" style="margin-bottom: 12px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 8px;">
+                <label class="form-label" for="inputClientName" style="margin-bottom: 0;">取引先 会社名 / 屋号</label>
+                <button type="button" id="btnSelectClientFromMaster" class="btn btn-outline btn-xs"
+                  onclick="window.openClientMasterModal &amp;&amp; window.openClientMasterModal('customer')"
+                  style="font-size: 0.7rem; padding: 2px 7px; color: var(--primary); border-color: var(--primary);"
+                  title="取引先マスタから選択して一発入力">
+                  🏢 マスタから選択
+                </button>
               </div>
-              <div class="form-group" style="grid-column: span 0.5;">
+              <textarea id="inputClientName" class="form-input" rows="2" autocomplete="off"
+                placeholder="例: 株式会社サンプル（長い社名・営業所名も全文表示／Enterで改行可）"
+                style="width: 100%; font-size: 0.9rem; font-weight: 600; line-height: 1.45; min-height: 58px; max-height: 160px; resize: vertical; overflow-y: auto;"></textarea>
+              <datalist id="clientMasterDatalist"></datalist>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
                 <label class="form-label" for="inputClientHonorific">敬称</label>
                 <select id="inputClientHonorific" class="form-select">
                   <option value="御中">御中</option>
                   <option value="様">様</option>
                   <option value="殿">殿</option>
                   <option value="">なし</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="selectClientQuickPick" style="font-size: 0.8rem;">マスタからクイック引用</label>
+                <select id="selectClientQuickPick" class="form-select" style="font-size: 0.82rem;">
+                  <option value="">取引先を選択...</option>
                 </select>
               </div>
             </div>
@@ -5953,7 +5961,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.03-estimate-serial-guard</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.03-client-name-ui</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -8641,7 +8649,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261203_estimate_serial_guard"></script>
+  <script src="js/app.bundle.js?v=20261203_client_name_ui"></script>
 </body>
 
 </html>

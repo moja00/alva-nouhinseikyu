@@ -1554,6 +1554,21 @@ function applyLoadedDocToEditor(rawDoc, { saveActive = true } = {}) {
   return currentDoc;
 }
 
+function autoResizeClientName() {
+  const el = DOM.inputClientName;
+  if (!el) return;
+  el.style.height = 'auto';
+  if (el.scrollHeight > 0) {
+    el.style.height = `${Math.min(160, Math.max(58, el.scrollHeight))}px`;
+  }
+}
+
+function formatClientDisplayName(name) {
+  const raw = String(name ?? '');
+  if (!raw.trim()) return '　　　　　　　　';
+  return raw.replace(/[\s\u3000]+$/, '');
+}
+
 function populateFormFromDoc() {
   normalizeLoadedDocLanguage(currentDoc);
   if (typeof syncExportSettingsFormFromDoc === 'function') {
@@ -1581,8 +1596,9 @@ function populateFormFromDoc() {
   // 取引先
   if (DOM.inputClientCode) DOM.inputClientCode.value = currentDoc.client?.code || '';
   DOM.inputClientName.value = currentDoc.client?.name || '';
+  autoResizeClientName();
   if (DOM.inputEndUserName) DOM.inputEndUserName.value = currentDoc.endUserName || currentDoc.client?.endUserName || '';
-  DOM.inputClientHonorific.value = currentDoc.client?.honorific || '御中';
+  DOM.inputClientHonorific.value = currentDoc.client?.honorific !== undefined ? currentDoc.client.honorific : '御中';
   DOM.inputClientZip.value = currentDoc.client?.zip || '';
   DOM.inputClientAddress.value = currentDoc.client?.address || '';
   DOM.inputClientContact.value = currentDoc.client?.contactPerson || '';
@@ -1683,8 +1699,8 @@ function renderDeliveryAndReceiptSubSheets(totals, displayUsers, endUserNamePart
   // 共通データ
   const docNo = escapeHtml(currentDoc.docNumber || '');
   const issueDateFormatted = formatJapaneseDate(currentDoc.issueDate);
-  const clientName = escapeHtml(currentDoc.client?.name || '　　　　　　　　');
-  const clientHonorific = escapeHtml(currentDoc.client?.honorific || '御中');
+  const clientName = escapeHtml(formatClientDisplayName(currentDoc.client?.name));
+  const clientHonorific = escapeHtml(currentDoc.client?.honorific !== undefined ? currentDoc.client.honorific : '御中');
   const clientZip = currentDoc.client?.zip ? `〒${escapeHtml(currentDoc.client.zip)}` : '';
   const clientAddress = escapeHtml(currentDoc.client?.address || '');
   const clientContact = escapeHtml(currentDoc.client?.contactPerson || '');
@@ -2098,7 +2114,7 @@ function renderAll(options = {}) {
   }
 
   // 取引先
-  DOM.sheetClientName.textContent = currentDoc.client?.name || '　　　　　　　　';
+  DOM.sheetClientName.textContent = formatClientDisplayName(currentDoc.client?.name);
   DOM.sheetClientHonorific.textContent = currentDoc.client?.honorific || '';
   DOM.sheetClientZip.textContent = currentDoc.client?.zip ? `〒${currentDoc.client.zip}` : '';
   DOM.sheetClientAddress.textContent = currentDoc.client?.address || '';
@@ -5502,7 +5518,23 @@ function setupEventListeners() {
   bindInput(DOM.inputTitle, val => currentDoc.title = val);
 
   if (DOM.inputClientCode) bindInput(DOM.inputClientCode, val => currentDoc.client.code = val);
-  bindInput(DOM.inputClientName, val => currentDoc.client.name = val);
+  bindInput(DOM.inputClientName, val => {
+    currentDoc.client.name = val;
+    autoResizeClientName();
+  });
+  const selectClientQuickPick = document.getElementById('selectClientQuickPick');
+  if (selectClientQuickPick) {
+    selectClientQuickPick.addEventListener('change', () => {
+      const pickedId = selectClientQuickPick.value;
+      if (!pickedId) return;
+      const list = typeof getClientMasterList === 'function' ? getClientMasterList(false) : [];
+      const matched = list.find(c => c && String(c.id) === String(pickedId));
+      if (matched) {
+        applyClientToDocument(matched);
+      }
+      selectClientQuickPick.value = '';
+    });
+  }
   if (DOM.inputEndUserName) {
     bindInput(DOM.inputEndUserName, val => {
       const cleanVal = (val || '').trim();
@@ -9763,7 +9795,10 @@ function applyClientToDocument(client) {
 
   // 入力フォームに反映
   if (DOM.inputClientCode) DOM.inputClientCode.value = client.code || '';
-  if (DOM.inputClientName) DOM.inputClientName.value = client.name || '';
+  if (DOM.inputClientName) {
+    DOM.inputClientName.value = client.name || '';
+    autoResizeClientName();
+  }
   if (DOM.inputClientHonorific) DOM.inputClientHonorific.value = client.honorific !== undefined ? client.honorific : '御中';
   if (DOM.inputClientZip) DOM.inputClientZip.value = client.zip || '';
   if (DOM.inputClientAddress) DOM.inputClientAddress.value = client.address || '';
@@ -9835,11 +9870,18 @@ function deleteClientMaster(id, name) {
  * 書類入力欄のdatalistを更新
  */
 function updateClientMasterDatalist() {
-  if (!DOM.clientMasterDatalist) return;
   const clients = getClientMasterList(true);
-  DOM.clientMasterDatalist.innerHTML = clients
-    .map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.code ? `[${c.code}] ` : '')}${escapeHtml(c.address ? ` (${c.address})` : '')}</option>`)
-    .join('');
+  if (DOM.clientMasterDatalist) {
+    DOM.clientMasterDatalist.innerHTML = clients
+      .map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.code ? `[${c.code}] ` : '')}${escapeHtml(c.address ? ` (${c.address})` : '')}</option>`)
+      .join('');
+  }
+  const quickPick = document.getElementById('selectClientQuickPick');
+  if (quickPick) {
+    quickPick.innerHTML = '<option value="">取引先を選択...</option>' + clients
+      .map(c => `<option value="${escapeHtml(c.id || '')}">${escapeHtml(c.name)}${c.code ? ` [${escapeHtml(c.code)}]` : ''}</option>`)
+      .join('');
+  }
 }
 
 /**
@@ -9873,6 +9915,7 @@ function handleClientNameAutocomplete() {
       currentDoc.client.contactPerson = matched.contactPerson;
     }
     recordClientMasterUsage(matched.id, matched.name);
+    autoResizeClientName();
     renderAll();
     saveActiveDoc(currentDoc);
     showToast(`取引先マスタから「${matched.name}」の情報を自動反映しました`, 'info');

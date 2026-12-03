@@ -623,24 +623,32 @@ label.form-label {
   border-bottom: 2px solid #0f172a;
   padding-bottom: 6px;
   margin-bottom: 12px;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  display: block;
+  line-height: 1.4;
 }
 
 .client-name {
-  font-size: 1.3rem;
+  display: inline;
+  font-size: 1.25rem;
   font-weight: 700;
   color: #0f172a;
-  word-break: break-all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .client-honorific {
+  display: inline-block;
   font-size: 1.05rem;
   font-weight: 600;
   margin-left: 8px;
   color: #334155;
   white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.client-honorific:empty {
+  display: none;
 }
 
 .client-address-text {
