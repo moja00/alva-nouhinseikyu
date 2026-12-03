@@ -10,6 +10,7 @@ import {
   generateDocNumber,
   createEmptyInvoice,
   calculateTotals,
+  calculateUserPriceFromWholesale,
   formatCurrency,
   formatJapaneseDate
 } from './invoice-state.js';
@@ -4631,14 +4632,10 @@ function renderSheetItemsTable(items = []) {
       taxBadge = '<span class="tax-badge-pill" style="color:#64748b;">10%</span>';
     }
 
-    // 各明細の参考ユーザー価格の算出（手動設定値または仕切りから逆算）
+    // 各明細の参考ユーザー価格の算出（手動設定値または仕切りから順算）
     let userPriceInc = Number(item.userPrice) || 0;
     if (!userPriceInc && price > 0) {
-      // 逆算：税抜き仕切り ＋ 販売店利益(税込仕切り×20%) ＝ 税抜きユーザー価格
-      const wholesaleInc = Math.round(price * (1 + rate / 100));
-      const profit = Math.round(wholesaleInc * 0.20);
-      const userEx = price + profit;
-      userPriceInc = Math.round(userEx * (1 + rate / 100));
+      userPriceInc = calculateUserPriceFromWholesale(price, rate).userPriceInc;
     }
 
     let userPriceBadge = '';
@@ -4743,13 +4740,23 @@ function renderItemInputCards() {
         refProfit = res.retailerProfit;
         refWholesaleInc = res.wholesalePriceInc;
       } else if (curPrice > 0) {
-        refWholesaleInc = Math.round(curPrice * (1 + curTax / 100));
-        refProfit = Math.round(refWholesaleInc * 0.20);
-        const userEx = curPrice + refProfit; // 税抜きユーザー ＝ 税抜き仕切り ＋ 販売店利益
-        refUserInc = Math.round(userEx * (1 + curTax / 100));
+        const res = calculateUserPriceFromWholesale(curPrice, curTax);
+        refUserInc = res.userPriceInc;
+        refProfit = res.retailerProfit;
+        refWholesaleInc = res.wholesalePriceInc;
       }
       return { refUserInc, refProfit, refWholesaleInc };
     };
+
+    const syncMode = (item.priceSyncMode === 'unit_to_user' || item.priceSyncMode === 'none')
+      ? item.priceSyncMode
+      : 'user_to_unit';
+    const syncBadgeMap = {
+      user_to_unit: { text: '🔗 税込→単価', style: 'background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd;' },
+      unit_to_user: { text: '🔗 単価→税込', style: 'background: #dcfce7; color: #15803d; border: 1px solid #86efac;' },
+      none: { text: '🔓 反映無し', style: 'background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1;' }
+    };
+    const syncBadgeMeta = syncBadgeMap[syncMode];
 
     const initialRefs = calcRefValues();
 
@@ -4870,6 +4877,19 @@ function renderItemInputCards() {
               <span>仕切り価格アシスト（販売店利益20%ルール）</span>
             </div>
             <span style="font-size: 0.7rem; color: #64748b;">税抜きユーザー ＝ 税抜き仕切り ＋ 利益 (税込仕切り × 20%)</span>
+          </div>
+
+          <div class="item-price-sync-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin: 6px 0 8px; padding: 5px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
+            <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.73rem; font-weight: 700; color: #1e293b; cursor: pointer; margin: 0; white-space: nowrap;" title="ONでユーザー税込価格と単価(税抜)を自動計算で連動／OFFで反映無し（両方自由に編集）">
+              <input type="checkbox" class="item-price-sync-check" ${syncMode !== 'none' ? 'checked' : ''} style="width: 14px; height: 14px; accent-color: var(--primary); cursor: pointer;">
+              <span>価格連動</span>
+            </label>
+            <select class="form-select item-price-sync-dir" title="価格連動の方向（ユーザー税込→単価 / 単価→ユーザー税込 / 反映無し）" style="flex: 1; min-width: 155px; font-size: 0.72rem; padding: 3px 6px; font-weight: 600; background: ${syncMode === 'none' ? '#f1f5f9' : '#ffffff'}; color: ${syncMode === 'none' ? '#64748b' : '#0f172a'};">
+              <option value="user_to_unit" ${syncMode === 'user_to_unit' ? 'selected' : ''}>ユーザー税込 → 単価に反映</option>
+              <option value="unit_to_user" ${syncMode === 'unit_to_user' ? 'selected' : ''}>単価 → ユーザー税込に反映</option>
+              <option value="none" ${syncMode === 'none' ? 'selected' : ''}>反映無し（個別入力）</option>
+            </select>
+            <span class="item-price-sync-badge" style="font-size: 0.67rem; font-weight: 700; padding: 1px 6px; border-radius: 9999px; white-space: nowrap; ${syncBadgeMeta.style}">${syncBadgeMeta.text}</span>
           </div>
 
           <div style="max-width: 360px;">
@@ -5034,6 +5054,9 @@ function renderItemInputCards() {
 
     // ユーザー価格要素（通常明細のみ）
     const inputUserPrice = card.querySelector('.item-input-user-price');
+    const checkPriceSync = card.querySelector('.item-price-sync-check');
+    const selectPriceSyncDir = card.querySelector('.item-price-sync-dir');
+    const badgePriceSync = card.querySelector('.item-price-sync-badge');
     const btnSpinUp = card.querySelector('.btn-spin-up');
     const btnSpinDown = card.querySelector('.btn-spin-down');
     const selectPriceHistory = card.querySelector('.item-select-price-history');
@@ -5114,7 +5137,48 @@ function renderItemInputCards() {
       });
     }
 
-    // ユーザー税込定価変更時の自動仕切り単価計算＆反映
+    const getPriceSyncMode = () => {
+      const m = item.priceSyncMode;
+      return (m === 'unit_to_user' || m === 'none') ? m : 'user_to_unit';
+    };
+
+    const syncPriceSyncUI = (mode) => {
+      if (checkPriceSync) checkPriceSync.checked = (mode !== 'none');
+      if (selectPriceSyncDir) {
+        selectPriceSyncDir.value = mode;
+        selectPriceSyncDir.style.background = (mode === 'none') ? '#f1f5f9' : '#ffffff';
+        selectPriceSyncDir.style.color = (mode === 'none') ? '#64748b' : '#0f172a';
+      }
+      if (badgePriceSync) {
+        const metaMap = {
+          user_to_unit: { text: '🔗 税込→単価', bg: '#dbeafe', color: '#1d4ed8', border: '#93c5fd' },
+          unit_to_user: { text: '🔗 単価→税込', bg: '#dcfce7', color: '#15803d', border: '#86efac' },
+          none: { text: '🔓 反映無し', bg: '#f1f5f9', color: '#64748b', border: '#cbd5e1' }
+        };
+        const m = metaMap[mode] || metaMap.user_to_unit;
+        badgePriceSync.textContent = m.text;
+        badgePriceSync.style.background = m.bg;
+        badgePriceSync.style.color = m.color;
+        badgePriceSync.style.border = `1px solid ${m.border}`;
+      }
+    };
+
+    // 単価(税抜) → ユーザー税込定価への順算反映
+    const applyUnitPriceToUserPrice = () => {
+      if (!inputUserPrice || !inputPrice) return;
+      const unitEx = Number(inputPrice.value) || 0;
+      const taxRate = Number(selectTax.value);
+      if (unitEx > 0) {
+        const res = calculateUserPriceFromWholesale(unitEx, taxRate);
+        item.userPrice = res.userPriceInc;
+        inputUserPrice.value = res.userPriceInc;
+      } else {
+        item.userPrice = 0;
+        inputUserPrice.value = '';
+      }
+    };
+
+    // ユーザー税込定価変更時の自動仕切り単価計算＆反映（mode === 'user_to_unit' のみ単価へ反映）
     const handleUserPriceChange = () => {
       if (!inputUserPrice) return;
       const uPrice = Number(inputUserPrice.value) || 0;
@@ -5123,10 +5187,12 @@ function renderItemInputCards() {
       item.userPrice = uPrice;
 
       if (uPrice > 0) {
-        // 販売店利益20%ルールに基づいて税抜仕切り単価を自動逆算
-        const res = calculateWholesalePrice(uPrice, taxRate);
-        item.unitPrice = res.wholesaleUnitPriceEx;
-        inputPrice.value = res.wholesaleUnitPriceEx;
+        if (getPriceSyncMode() === 'user_to_unit') {
+          // 販売店利益20%ルールに基づいて税抜仕切り単価を自動逆算
+          const res = calculateWholesalePrice(uPrice, taxRate);
+          item.unitPrice = res.wholesaleUnitPriceEx;
+          inputPrice.value = res.wholesaleUnitPriceEx;
+        }
 
         // 品名があればユーザー価格履歴に記録
         if (item.name) {
@@ -5138,6 +5204,55 @@ function renderItemInputCards() {
       displayTotal.textContent = formatCurrency((Number(inputQty.value) || 0) * (Number(item.unitPrice) || 0));
       renderAll();
     };
+
+    const setPriceSyncMode = (nextMode, { applyNow = true } = {}) => {
+      const normalized = (nextMode === 'unit_to_user' || nextMode === 'none') ? nextMode : 'user_to_unit';
+      const curMode = getPriceSyncMode();
+      if (curMode !== 'none') item._lastPriceSyncDir = curMode;
+      if (normalized !== 'none') item._lastPriceSyncDir = normalized;
+      item.priceSyncMode = normalized;
+      syncPriceSyncUI(normalized);
+      console.log('【明細価格連動切替】', { index, mode: normalized, applyNow });
+
+      if (!applyNow || normalized === 'none') {
+        renderAll();
+        return;
+      }
+      if (normalized === 'user_to_unit') {
+        if (inputUserPrice && Number(inputUserPrice.value) > 0) {
+          handleUserPriceChange();
+        } else {
+          renderAll();
+        }
+      } else if (normalized === 'unit_to_user') {
+        if (inputPrice && Number(inputPrice.value) > 0) {
+          applyUnitPriceToUserPrice();
+          updatePreviewBar();
+          renderAll();
+        } else {
+          renderAll();
+        }
+      }
+    };
+
+    if (checkPriceSync) {
+      checkPriceSync.addEventListener('change', () => {
+        if (checkPriceSync.checked) {
+          const targetDir = (selectPriceSyncDir && selectPriceSyncDir.value !== 'none')
+            ? selectPriceSyncDir.value
+            : (item._lastPriceSyncDir || 'user_to_unit');
+          setPriceSyncMode(targetDir, { applyNow: true });
+        } else {
+          setPriceSyncMode('none', { applyNow: false });
+        }
+      });
+    }
+
+    if (selectPriceSyncDir) {
+      selectPriceSyncDir.addEventListener('change', () => {
+        setPriceSyncMode(selectPriceSyncDir.value, { applyNow: true });
+      });
+    }
 
     if (inputUserPrice) {
       inputUserPrice.addEventListener('input', handleUserPriceChange);
@@ -5278,10 +5393,19 @@ function renderItemInputCards() {
       handleItemChange();
     });
     inputUnit.addEventListener('input', handleItemChange);
-    inputPrice.addEventListener('input', handleItemChange);
+    inputPrice.addEventListener('input', () => {
+      if (getPriceSyncMode() === 'unit_to_user') {
+        applyUnitPriceToUserPrice();
+      }
+      handleItemChange();
+    });
     selectTax.addEventListener('change', () => {
-      if (inputUserPrice && Number(inputUserPrice.value) > 0) {
+      const mode = getPriceSyncMode();
+      if (mode === 'user_to_unit' && inputUserPrice && Number(inputUserPrice.value) > 0) {
         handleUserPriceChange();
+      } else if (mode === 'unit_to_user' && inputPrice && Number(inputPrice.value) > 0) {
+        applyUnitPriceToUserPrice();
+        handleItemChange();
       } else {
         handleItemChange();
       }

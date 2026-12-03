@@ -274,6 +274,25 @@ export function calculateWholesalePrice(userPriceInc = 0, taxRate = 10, discount
 }
 
 /**
+ * 税抜仕切り単価からユーザー税込価格を順算（販売店利益20%ルール）
+ * @param {number} unitPriceEx 税抜仕切り単価
+ * @param {number} taxRate 消費税率 (10 | 8 | 0)
+ * @returns {object} { userPriceInc, userPriceEx, retailerProfit, wholesalePriceInc }
+ */
+export function calculateUserPriceFromWholesale(unitPriceEx = 0, taxRate = 10) {
+  const ex = Math.max(0, Number(unitPriceEx) || 0);
+  if (ex <= 0) {
+    return { userPriceInc: 0, userPriceEx: 0, retailerProfit: 0, wholesalePriceInc: 0 };
+  }
+  const rateMultiplier = 1 + (Number(taxRate) || 0) / 100;
+  const wholesalePriceInc = Math.round(ex * rateMultiplier);
+  const retailerProfit = Math.round(wholesalePriceInc * 0.20);
+  const userPriceEx = ex + retailerProfit;
+  const userPriceInc = Math.round(userPriceEx * rateMultiplier);
+  return { userPriceInc, userPriceEx, retailerProfit, wholesalePriceInc };
+}
+
+/**
  * 通貨フォーマット (¥1,234,567 / -¥5,000)
  */
 export function formatCurrency(amount) {
