@@ -20126,6 +20126,10 @@ window.getYoungestAvailableSerials = getYoungestAvailableSerials;
  */
 function autoAssignYoungestSerialIfNeeded(item, docItems = []) {
   if (!item || !isSerialTargetItem(item)) return;
+  // 見積書（受注・出荷前）ではシリアル番号の若番自動割り当てを行わない
+  if (currentDoc && currentDoc.docType === 'estimate') return;
+  // ユーザーが明示的にシリアルを消去した明細には再割当しない
+  if (item._manualSerialCleared) return;
   // すでにシリアル番号が設定されている場合は既存設定を尊重
   if (item.serialNumber && String(item.serialNumber).trim()) return;
   if (item.assignedSerials && item.assignedSerials.length > 0) {
@@ -20379,13 +20383,14 @@ function renderItemInputCards() {
 
     // シリアル管理対象商品（DP-5000 / DP-MS / バッテリー / 充電器等）の場合のシリアル記入欄HTML
     const isSerialTarget = isSerialTargetItem(item);
+    const isEstimateDoc = !!(currentDoc && currentDoc.docType === 'estimate');
     const serialFieldHtml = isSerialTarget ? `
       <!-- 🔢 DP-5000 / DP-MS シリアル番号記入欄 -->
       <div class="item-serial-field-wrapper" style="margin-bottom: 10px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 10px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
           <label style="font-size: 0.75rem; font-weight: 700; color: #1e40af; display: flex; align-items: center; gap: 4px; margin: 0;">
             <span>🔢 シリアル番号 (S/N)</span>
-            <span style="font-size: 0.68rem; font-weight: 600; background: #dbeafe; color: #1d4ed8; padding: 1px 6px; border-radius: 4px;">若番自動割当</span>
+            <span style="font-size: 0.68rem; font-weight: 600; background: ${isEstimateDoc ? '#f1f5f9' : '#dbeafe'}; color: ${isEstimateDoc ? '#475569' : '#1d4ed8'}; padding: 1px 6px; border-radius: 4px;">${isEstimateDoc ? '見積時任意（割当不要）' : '若番自動割当'}</span>
           </label>
           <button type="button" class="btn-assign-serial-inline" data-index="${index}" style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.725rem; font-weight: 700; color: #1d4ed8; background: #ffffff; border: 1px solid #93c5fd; padding: 2px 8px; border-radius: 4px; cursor: pointer;" title="別のシリアル番号を選択">
             シリアル引当から選択 ▾
@@ -20396,7 +20401,9 @@ function renderItemInputCards() {
           <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 13px; pointer-events: none;">🔢</span>
         </div>
         <div style="font-size: 0.68rem; color: #3b82f6; margin-top: 3px;">
-          ※ 帳票の備考欄に印字されます。違うシリアルを出荷する場合は「シリアル引当」から選択してください。
+          ${isEstimateDoc
+            ? '※ 見積書では出荷前のため自動割り当てされません（空欄のままPDF発行できます／必要な場合のみ入力・選択してください）。'
+            : '※ 帳票の備考欄に印字されます。違うシリアルを出荷する場合は「シリアル引当」から選択してください。'}
         </div>
       </div>
     ` : '';
@@ -20926,7 +20933,9 @@ function renderItemInputCards() {
         const valTrimmed = val.trim();
         if (!valTrimmed) {
           item.assignedSerials = [];
+          item._manualSerialCleared = true;
         } else {
+          delete item._manualSerialCleared;
           const inputSns = valTrimmed.split(/[,、\s]+/).map(s => s.trim().toUpperCase()).filter(Boolean);
           const currentAssignedSns = Array.isArray(item.assignedSerials)
             ? item.assignedSerials.map(s => String(s.serialNumber || '').trim().toUpperCase()).filter(Boolean)
@@ -21066,6 +21075,7 @@ function setupEventListeners() {
       // 書類番号をその種別のプレフィックスで再採番
       currentDoc.docNumber = generateDocNumber(type);
       DOM.inputDocNumber.value = currentDoc.docNumber;
+      renderItemInputCards();
       renderAll();
       showToast(`「${type === 'estimate' ? '御見積書（単票）' : '納品請求書（請求書・納品書・領収書 3枚セット）'}」に切り替えました`);
     });
@@ -33130,6 +33140,7 @@ function confirmSerialAssign() {
 
   // 選択されたシリアル番号を明細の serialNumber にセット（本体S/N優先、複数ならカンマ連結、未選択時はクリア）
   if (assigned.length > 0) {
+    delete item._manualSerialCleared;
     if (bodySerials.length > 0) {
       item.serialNumber = bodySerials.join(', ');
     } else {
@@ -33137,6 +33148,7 @@ function confirmSerialAssign() {
     }
   } else {
     item.serialNumber = '';
+    item._manualSerialCleared = true;
   }
 
   // 摘要欄への余計な二重S/N印字をクリーンアップ（備考欄へ統一印字されるため）
