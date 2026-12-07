@@ -23,7 +23,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
 
-  <link rel="stylesheet" href="css/style.css?v=20261207_serial_assign_fix">
+  <link rel="stylesheet" href="css/style.css?v=20261207_serial_conflict_guard">
   <link rel="stylesheet" href="css/print.css?v=20261118_print_pagebreak_fix" media="print">
   <!-- ブラウザ内AI文字認識（OCR）エンジン -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
@@ -343,7 +343,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.07-serial-assign-fix</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.07-serial-conflict-guard</span>
         </div>
       </div>
 
@@ -1006,13 +1006,13 @@
           </button>
           <button type="button" id="btnSaveHistory" class="btn btn-secondary btn-sm"
             style="background: rgba(255,255,255,0.15); color: #fff; border: 1px solid rgba(255,255,255,0.25); font-size: 0.85rem;"
-            title="書類履歴に保存（財務会計にも売上反映）">
+            title="下書きのまま書類履歴に保存（確定発行・財務会計・在庫への反映は行いません）">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
               <polyline points="17 21 17 13 7 13 7 21" />
               <polyline points="7 3 7 8 15 8" />
             </svg>
-            履歴保存
+            履歴保存（下書き）
           </button>
         </div>
 
@@ -3587,6 +3587,9 @@
           style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px;">
           <!-- JSでレンダリング（本体セレクタ、バッテリー2個セレクタ、充電器ステータス） -->
         </div>
+        <div id="serialAssignDuplicateWarning"
+          style="display: none; margin-bottom: 12px; padding: 8px 10px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 0.78rem; font-weight: 700;">
+        </div>
 
         <!-- 実仕入原価（Landed Cost）合計プレビュー -->
         <div
@@ -5972,7 +5975,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.07-serial-assign-fix</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.07-serial-conflict-guard</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -8660,7 +8663,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261207_serial_assign_fix"></script>
+  <script src="js/app.bundle.js?v=20261207_serial_conflict_guard"></script>
 </body>
 
 </html>

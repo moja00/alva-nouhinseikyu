@@ -7387,8 +7387,9 @@ export function syncInventoryStockFromIssuedDocs(syncToServer = true) {
     let validDocCount = 0;
 
     docs.forEach(doc => {
-      // 見積書、取消済伝票、および訂正前の元伝票(superseded)は二重引当防止のため出荷集計から完全除外
+      // 見積書、取消済伝票、未確定の下書き、および訂正前の元伝票(superseded)は二重引当防止のため出荷集計から完全除外
       if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
+      if (doc.isIssued === false || doc.status === 'draft') return;
       if (doc.status === 'superseded' || doc.isSuperseded === true || (doc.fullDoc && (doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded))) return;
 
       // 確定済伝票明細（doc.items または doc.fullDoc.items を網羅的に取得）
@@ -8379,6 +8380,7 @@ export function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
 
     docs.forEach(doc => {
       if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
+      if (doc.isIssued === false || doc.status === 'draft') return;
       if (doc.status === 'superseded' || doc.isSuperseded === true) return;
       validDocCount++;
 
@@ -8605,6 +8607,7 @@ export function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
     const validDocIds = new Set();
     docs.forEach(doc => {
       if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
+      if (doc.isIssued === false || doc.status === 'draft') return;
       if (doc.status === 'superseded' || doc.isSuperseded === true) return;
       if (doc.docNumber) validDocNumbers.add(String(doc.docNumber).trim());
       if (doc.id) validDocIds.add(String(doc.id).trim());

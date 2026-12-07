@@ -11451,8 +11451,9 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
     let validDocCount = 0;
 
     docs.forEach(doc => {
-      // 見積書、取消済伝票、および訂正前の元伝票(superseded)は二重引当防止のため出荷集計から完全除外
+      // 見積書、取消済伝票、未確定の下書き、および訂正前の元伝票(superseded)は二重引当防止のため出荷集計から完全除外
       if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
+      if (doc.isIssued === false || doc.status === 'draft') return;
       if (doc.status === 'superseded' || doc.isSuperseded === true || (doc.fullDoc && (doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded))) return;
 
       // 確定済伝票明細（doc.items または doc.fullDoc.items を網羅的に取得）
@@ -12437,6 +12438,7 @@ function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
 
     docs.forEach(doc => {
       if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
+      if (doc.isIssued === false || doc.status === 'draft') return;
       if (doc.status === 'superseded' || doc.isSuperseded === true) return;
       validDocCount++;
 
@@ -12663,6 +12665,7 @@ function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
     const validDocIds = new Set();
     docs.forEach(doc => {
       if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
+      if (doc.isIssued === false || doc.status === 'draft') return;
       if (doc.status === 'superseded' || doc.isSuperseded === true) return;
       if (doc.docNumber) validDocNumbers.add(String(doc.docNumber).trim());
       if (doc.id) validDocIds.add(String(doc.id).trim());
@@ -17884,6 +17887,9 @@ function renderAll(options = {}) {
   if (DOM.btnCancelIssueDoc) {
     DOM.btnCancelIssueDoc.style.display = isDocIssued ? 'inline-flex' : 'none';
   }
+  if (DOM.btnSaveHistory) {
+    DOM.btnSaveHistory.style.display = isDocIssued ? 'none' : 'inline-flex';
+  }
   if (DOM.sidebarIssuedBanner) {
     DOM.sidebarIssuedBanner.style.display = isDocIssued ? 'flex' : 'none';
   }
@@ -19785,6 +19791,75 @@ function issueAndSyncAccountingDocument(options = {}) {
 window.issueAndSyncAccountingDocument = issueAndSyncAccountingDocument;
 
 /**
+ * 下書き状態の書類を非確定のまま書類履歴に保存する（財務会計・在庫引当・シリアル出荷済反映は行わない）
+ */
+function saveDraftToHistoryOnly() {
+  if (!currentDoc) return false;
+  const isAlreadyIssued = !!(currentDoc.isIssued && !currentDoc.isCancelled);
+  if (isAlreadyIssued) {
+    console.warn('【履歴保存】確定済伝票のため下書き保存をスキップ（確定更新を使用してください）');
+    showToast('確定済みの伝票は「確定更新（財務反映中）」ボタンから保存してください', 'warning');
+    return false;
+  }
+
+  console.log('【履歴保存（下書き）】実行開始', {
+    id: currentDoc.id,
+    docNumber: currentDoc.docNumber,
+    isIssued: currentDoc.isIssued,
+    isCancelled: currentDoc.isCancelled
+  });
+
+  const nowIso = new Date().toISOString();
+  currentDoc.isIssued = false;
+  currentDoc.status = 'draft';
+  currentDoc.updatedAt = nowIso;
+
+  if (Array.isArray(currentDoc.items)) {
+    currentDoc.items.forEach(it => {
+      if (it && it.name) {
+        if (it.userPrice && Number(it.userPrice) > 0) {
+          recordUserPrice(it.name, Number(it.userPrice));
+        }
+        recordItemMasterUsage(null, it.name);
+      }
+    });
+  }
+
+  if (currentDoc.client && currentDoc.client.name && currentDoc.client.name.trim()) {
+    saveClientToMaster({
+      name: currentDoc.client.name,
+      honorific: currentDoc.client.honorific,
+      zip: currentDoc.client.zip,
+      address: currentDoc.client.address,
+      contactPerson: currentDoc.client.contactPerson,
+      paymentTerms: currentDoc.paymentTerms || '',
+      category: 'customer'
+    });
+    recordClientMasterUsage(null, currentDoc.client.name);
+    updateClientMasterDatalist();
+  }
+
+  const success = saveDocToHistory(currentDoc);
+  if (!success) {
+    showToast('下書きの保存に失敗しました', 'danger');
+    return false;
+  }
+
+  saveActiveDoc(currentDoc);
+  renderAll({ skipSave: true });
+  console.log('【履歴保存（下書き）】完了（非確定のまま保存）', {
+    id: currentDoc.id,
+    docNumber: currentDoc.docNumber,
+    isIssued: currentDoc.isIssued,
+    isCancelled: currentDoc.isCancelled
+  });
+  showToast('下書きのまま書類履歴に保存しました（確定発行はされていません）', 'success');
+  return true;
+}
+
+window.saveDraftToHistoryOnly = saveDraftToHistoryOnly;
+
+/**
  * 明細1件から割り当て・入力されているシリアル番号（正規化済み大文字配列）を抽出する
  */
 function extractDocItemSerials(it) {
@@ -19814,6 +19889,49 @@ function extractDocItemSerials(it) {
 }
 
 /**
+ * 伝票がシリアル出荷・競合判定の対象となる有効な確定伝票かを判定する
+ */
+function isActiveIssuedDocForSerial(doc) {
+  if (!doc) return false;
+  if (doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return false;
+  if (doc.isIssued === false || doc.status === 'draft') return false;
+  if (doc.status === 'superseded' || doc.isSuperseded === true) return false;
+  if (doc.fullDoc && (doc.fullDoc.isCancelled === true || doc.fullDoc.isCancelled === 'true' || doc.fullDoc.isIssued === false || doc.fullDoc.status === 'draft' || doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded === true)) return false;
+  return true;
+}
+
+/**
+ * 有効な確定伝票全件から シリアル番号 -> 紐付き伝票配列 のマップを構築する
+ * @returns {Map<string, Array<{id: string, docNumber: string, clientName: string, issueDate: string}>>}
+ */
+function buildSerialActiveDocMap() {
+  const map = new Map();
+  if (typeof getHistoryList !== 'function') return map;
+  const docs = getHistoryList(false) || [];
+  docs.forEach(doc => {
+    if (!isActiveIssuedDocForSerial(doc)) return;
+    const docId = String(doc.id || '').trim();
+    const docNo = String(doc.docNumber || doc.id || '').trim();
+    const clientName = doc.client ? (doc.client.name || '') : (doc.clientName || '');
+    const issueDate = doc.issueDate || doc.date || '';
+    const docItems = (Array.isArray(doc.items) && doc.items.length > 0)
+      ? doc.items
+      : (doc.fullDoc && Array.isArray(doc.fullDoc.items) ? doc.fullDoc.items : []);
+    docItems.forEach(it => {
+      extractDocItemSerials(it).forEach(sn => {
+        if (!map.has(sn)) map.set(sn, []);
+        const entries = map.get(sn);
+        const already = entries.some(e => (docId && e.id === docId) || (docNo && e.docNumber === docNo));
+        if (!already) {
+          entries.push({ id: docId, docNumber: docNo, clientName, issueDate });
+        }
+      });
+    });
+  });
+  return map;
+}
+
+/**
  * 指定シリアルが excludeDocId 以外の有効な伝票で使用中か検索する
  */
 function findOtherActiveDocUsingSerial(sn, excludeDocId) {
@@ -19822,10 +19940,8 @@ function findOtherActiveDocUsingSerial(sn, excludeDocId) {
   const excludeId = String(excludeDocId || '').trim();
   const docs = getHistoryList(false) || [];
   for (const doc of docs) {
-    if (!doc) continue;
+    if (!isActiveIssuedDocForSerial(doc)) continue;
     if (excludeId && String(doc.id || '').trim() === excludeId) continue;
-    if (doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') continue;
-    if (doc.status === 'superseded' || doc.isSuperseded === true) continue;
     const docItems = (Array.isArray(doc.items) && doc.items.length > 0)
       ? doc.items
       : (doc.fullDoc && Array.isArray(doc.fullDoc.items) ? doc.fullDoc.items : []);
@@ -19836,6 +19952,98 @@ function findOtherActiveDocUsingSerial(sn, excludeDocId) {
     }
   }
   return null;
+}
+
+/**
+ * 明細1行に割り当て/入力されたシリアルの他伝票・同伝票内重複を検出する
+ */
+function getSerialConflictsForItem(item, itemIndex, activeDocMapOverride = null) {
+  const sns = extractDocItemSerials(item);
+  const otherDocConflicts = [];
+  const sameDocConflicts = [];
+  if (sns.length === 0) return { otherDocConflicts, sameDocConflicts };
+
+  const curId = currentDoc ? String(currentDoc.id || '').trim() : '';
+  const curDocNo = currentDoc ? String(currentDoc.docNumber || '').trim() : '';
+  const activeMap = activeDocMapOverride || buildSerialActiveDocMap();
+
+  sns.forEach(sn => {
+    const refs = activeMap.get(sn) || [];
+    const otherRefs = refs.filter(r => {
+      if (curId && r.id === curId) return false;
+      if (!curId && curDocNo && r.docNumber === curDocNo) return false;
+      return true;
+    });
+    if (otherRefs.length > 0) {
+      otherDocConflicts.push({
+        serialNumber: sn,
+        docNumber: otherRefs.map(r => r.docNumber).filter(Boolean).join(', '),
+        clientName: otherRefs[0].clientName || ''
+      });
+    }
+  });
+
+  if (currentDoc && Array.isArray(currentDoc.items)) {
+    currentDoc.items.forEach((otherIt, idx) => {
+      if (idx === itemIndex || !otherIt) return;
+      const otherSns = extractDocItemSerials(otherIt);
+      sns.forEach(sn => {
+        if (otherSns.includes(sn) && !sameDocConflicts.some(c => c.serialNumber === sn && c.lineNo === idx + 1)) {
+          sameDocConflicts.push({ serialNumber: sn, lineNo: idx + 1 });
+        }
+      });
+    });
+  }
+
+  return { otherDocConflicts, sameDocConflicts };
+}
+
+/**
+ * 明細シリアル競合アラートのHTMLを生成する
+ */
+function renderSerialConflictAlertHtml(conflicts) {
+  if (!conflicts) return '';
+  const msgs = [];
+  (conflicts.otherDocConflicts || []).forEach(c => {
+    const docLabel = escapeHtml(c.docNumber || '別伝票');
+    const snLabel = escapeHtml(c.serialNumber || '');
+    const clientPart = c.clientName ? ` / ${escapeHtml(c.clientName)}` : '';
+    msgs.push(`<div>⚠️ 別伝票（${docLabel}）と重複（${snLabel}${clientPart}）</div>`);
+  });
+  (conflicts.sameDocConflicts || []).forEach(c => {
+    msgs.push(`<div>⚠️ この伝票内の明細 #${c.lineNo} と重複（${escapeHtml(c.serialNumber)}）</div>`);
+  });
+  return msgs.join('');
+}
+
+/**
+ * 明細カード内のシリアル重複警告表示をフォーカスを維持したまま即時更新する
+ */
+function updateSerialConflictAlertsInEditor() {
+  if (!DOM.itemsContainer || !currentDoc || !Array.isArray(currentDoc.items)) return;
+  const activeMap = buildSerialActiveDocMap();
+  const cards = DOM.itemsContainer.querySelectorAll('.item-card');
+  cards.forEach((card, idx) => {
+    const it = currentDoc.items[idx];
+    if (!it) return;
+    const wrapper = card.querySelector('.item-serial-field-wrapper');
+    const input = card.querySelector('.item-input-serial');
+    const alertBox = card.querySelector('.item-serial-conflict-alert');
+    if (!wrapper || !alertBox) return;
+
+    const conflicts = getSerialConflictsForItem(it, idx, activeMap);
+    const hasConflict = conflicts.otherDocConflicts.length > 0 || conflicts.sameDocConflicts.length > 0;
+    const alertHtml = renderSerialConflictAlertHtml(conflicts);
+
+    alertBox.innerHTML = alertHtml;
+    alertBox.style.display = hasConflict ? 'flex' : 'none';
+    wrapper.style.background = hasConflict ? '#fef2f2' : '#eff6ff';
+    wrapper.style.borderColor = hasConflict ? '#fca5a5' : '#bfdbfe';
+    if (input) {
+      input.style.borderColor = hasConflict ? '#ef4444' : '#93c5fd';
+      input.style.color = hasConflict ? '#991b1b' : '#1e3a8a';
+    }
+  });
 }
 
 /**
@@ -20434,9 +20642,12 @@ function renderItemInputCards() {
     // シリアル管理対象商品（DP-5000 / DP-MS / バッテリー / 充電器等）の場合のシリアル記入欄HTML
     const isSerialTarget = isSerialTargetItem(item);
     const isEstimateDoc = !!(currentDoc && currentDoc.docType === 'estimate');
+    const serialConflicts = isSerialTarget ? getSerialConflictsForItem(item, index) : { otherDocConflicts: [], sameDocConflicts: [] };
+    const hasSerialConflict = serialConflicts.otherDocConflicts.length > 0 || serialConflicts.sameDocConflicts.length > 0;
+    const serialConflictHtml = hasSerialConflict ? renderSerialConflictAlertHtml(serialConflicts) : '';
     const serialFieldHtml = isSerialTarget ? `
       <!-- 🔢 DP-5000 / DP-MS シリアル番号記入欄 -->
-      <div class="item-serial-field-wrapper" style="margin-bottom: 10px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 10px;">
+      <div class="item-serial-field-wrapper" style="margin-bottom: 10px; background: ${hasSerialConflict ? '#fef2f2' : '#eff6ff'}; border: 1px solid ${hasSerialConflict ? '#fca5a5' : '#bfdbfe'}; border-radius: 6px; padding: 8px 10px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
           <label style="font-size: 0.75rem; font-weight: 700; color: #1e40af; display: flex; align-items: center; gap: 4px; margin: 0;">
             <span>🔢 シリアル番号 (S/N)</span>
@@ -20447,8 +20658,11 @@ function renderItemInputCards() {
           </button>
         </div>
         <div style="position: relative;">
-          <input type="text" class="form-input item-input-serial" placeholder="シリアル番号（例: DP5K-2026-1001 ※直接入力・変更可能）" value="${escapeHtml(item.serialNumber || '')}" style="font-size: 0.85rem; font-family: monospace; font-weight: 700; color: #1e3a8a; background: #ffffff; border-color: #93c5fd; padding-left: 28px;">
+          <input type="text" class="form-input item-input-serial" placeholder="シリアル番号（例: DP5K-2026-1001 ※直接入力・変更可能）" value="${escapeHtml(item.serialNumber || '')}" style="font-size: 0.85rem; font-family: monospace; font-weight: 700; color: ${hasSerialConflict ? '#991b1b' : '#1e3a8a'}; background: #ffffff; border-color: ${hasSerialConflict ? '#ef4444' : '#93c5fd'}; padding-left: 28px;">
           <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 13px; pointer-events: none;">🔢</span>
+        </div>
+        <div class="item-serial-conflict-alert" style="display: ${hasSerialConflict ? 'flex' : 'none'}; flex-direction: column; gap: 2px; margin-top: 5px; padding: 5px 8px; background: #fee2e2; border: 1px solid #fca5a5; border-radius: 4px; color: #b91c1c; font-size: 0.725rem; font-weight: 700;">
+          ${serialConflictHtml}
         </div>
         <div style="font-size: 0.68rem; color: #3b82f6; margin-top: 3px;">
           ${isEstimateDoc
@@ -20998,6 +21212,7 @@ function renderItemInputCards() {
             if (item.assignedCogs > 0) item.costPrice = Math.round(item.assignedCogs / Math.max(1, Number(item.quantity) || 1));
           }
         }
+        updateSerialConflictAlertsInEditor();
         renderAll();
       });
     }
@@ -21419,10 +21634,10 @@ function setupEventListeners() {
     });
   }
 
-  // 履歴に保存（財務会計にも即時反映）
+  // 履歴に保存（下書き状態のまま保存し、確定発行や財務計上は行わない）
   if (DOM.btnSaveHistory) {
     DOM.btnSaveHistory.addEventListener('click', () => {
-      issueAndSyncAccountingDocument({ isPrint: false, isExplicitIssue: false });
+      saveDraftToHistoryOnly();
     });
   }
 
@@ -25800,6 +26015,7 @@ function renderInventoryTable() {
     return;
   }
 
+  const serialActiveDocMap = buildSerialActiveDocMap();
   let html = `
     <table class="inv-table">
       <thead>
@@ -27443,6 +27659,7 @@ function renderInventorySerialTable() {
     return;
   }
 
+  const serialActiveDocMap = buildSerialActiveDocMap();
   let html = `
     <table class="inv-table">
       <thead>
@@ -27461,6 +27678,9 @@ function renderInventorySerialTable() {
   `;
 
   filtered.forEach(s => {
+    const snUpper = String(s.serialNumber || '').trim().toUpperCase();
+    const docRefsForRow = serialActiveDocMap.get(snUpper) || [];
+    const isMultiDocConflict = docRefsForRow.length >= 2;
     let statusPill = '<span class="stock-val-pill stock-safe">🟢 在庫中</span>';
     if (s.status === 'shipped') {
       statusPill = '<span class="badge" style="background:#eff6ff; color:#1d4ed8; font-weight:700; padding:2px 8px; border-radius:12px; font-size:0.75rem;">🔵 出荷済</span>';
@@ -27469,9 +27689,12 @@ function renderInventorySerialTable() {
     }
 
     const costDisp = s.costPrice ? `¥${Number(s.costPrice).toLocaleString()}` : '-';
+    const multiDocWarnHtml = isMultiDocConflict
+      ? `<div style="margin-top:2px; font-size:0.68rem; color:#b91c1c; font-weight:700;">⚠️ 複数伝票重複 (${docRefsForRow.map(r => escapeHtml(r.docNumber)).join(', ')})</div>`
+      : '';
 
     html += `
-      <tr>
+      <tr style="${isMultiDocConflict ? 'background:#fef2f2;' : ''}">
         <td style="font-family: monospace; font-weight: 700; color: #0f172a;">${escapeHtml(s.serialNumber)}</td>
         <td style="font-size: 0.825rem; font-weight: 600;">${escapeHtml(s.itemName || '-')}</td>
         <td style="font-size: 0.75rem; color: #475569;">
@@ -27484,6 +27707,7 @@ function renderInventorySerialTable() {
         <td style="font-size: 0.75rem; color: #64748b;">
           ${s.shippedDate ? `<span>${escapeHtml(s.shippedDate)}</span>` : ''}
           ${s.invoiceNumber ? `<span style="display:block; font-family:monospace; color:#2563eb; font-weight:600;">${escapeHtml(s.invoiceNumber)}</span>` : '-'}
+          ${multiDocWarnHtml}
         </td>
         <td style="text-align: center;">
           <div style="display: flex; gap: 4px; justify-content: center; align-items: center;">
@@ -27791,7 +28015,31 @@ function renderSerialsManagementTable() {
     return;
   }
 
+  const serialActiveDocMap = buildSerialActiveDocMap();
+  const multiDocConflicts = [];
+  serialActiveDocMap.forEach((docRefs, sn) => {
+    if (Array.isArray(docRefs) && docRefs.length >= 2) {
+      multiDocConflicts.push({ serialNumber: sn, docs: docRefs });
+    }
+  });
+
+  const conflictBannerHtml = multiDocConflicts.length > 0 ? `
+    <div id="serialMgmtDuplicateBanner" style="margin-bottom: 10px; padding: 10px 12px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 0.8rem;">
+      <div style="font-weight: 800; margin-bottom: 5px;">⚠️ 複数伝票にまたがって登録されているシリアル番号が ${multiDocConflicts.length} 件検出されました</div>
+      <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+        ${multiDocConflicts.map(mc => `
+          <button type="button" onclick="const inp=document.getElementById('inputSearchSerialMgmt'); if(inp){ inp.value='${escapeHtml(mc.serialNumber)}'; renderSerialsManagementTable(); }"
+            style="display: inline-flex; align-items: center; gap: 4px; background: #ffffff; border: 1px solid #fca5a5; border-radius: 4px; padding: 2px 7px; font-size: 0.74rem; cursor: pointer; color: #991b1b;" title="クリックでこのシリアルに絞り込み">
+            <strong style="font-family: monospace;">${escapeHtml(mc.serialNumber)}</strong>
+            <span style="color: #b91c1c;">(${mc.docs.map(d => escapeHtml(d.docNumber)).join(' / ')})</span>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
   let html = `
+    ${conflictBannerHtml}
     <table class="inv-table" style="width: 100%; border-collapse: collapse; font-size: 0.775rem;">
       <thead style="position: sticky; top: 0; z-index: 10; background: #f8fafc; box-shadow: 0 1px 2px rgba(0,0,0,0.06);">
         <tr style="background: #f8fafc; border-bottom: 2px solid #cbd5e1; text-align: left; color: #475569;">
@@ -27891,21 +28139,36 @@ function renderSerialsManagementTable() {
     const effectiveDocId = s.docId || s.invoiceId || (parentBody && (parentBody.docId || parentBody.invoiceId)) || '';
     const isParentLinked = !s.clientName && parentBody && (parentBody.clientName || parentBody.docNumber);
 
-    const docLinkHtml = effectiveDocNum ? `
-      <div style="display: flex; align-items: center; gap: 3px; white-space: nowrap;">
-        <button type="button" class="btn btn-xs btn-outline-primary" onclick="window.openInvoiceFromSerial('${escapeHtml(effectiveDocId)}', '${escapeHtml(effectiveDocNum)}')" title="該当の納品請求書を開く" style="font-family: monospace; font-weight: 700; padding: 1px 4px; font-size: 0.72rem; white-space: nowrap;">
-          📄 ${escapeHtml(effectiveDocNum)}
-        </button>
-        ${isParentLinked ? `<span style="font-size: 0.6rem; color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe; padding: 0 3px; border-radius: 2px; white-space: nowrap;" title="本体(${parentBody.serialNumber})と自動連動">連動</span>` : ''}
+    const rowSnUpper = String(s.serialNumber || '').trim().toUpperCase();
+    const rowDocRefs = serialActiveDocMap.get(rowSnUpper) || [];
+    const isMultiDocConflict = rowDocRefs.length >= 2;
+    const conflictDocNumsStr = rowDocRefs.map(r => r.docNumber).filter(Boolean).join(', ');
+    const conflictBadgeHtml = isMultiDocConflict ? `
+      <div style="margin-top: 2px;">
+        <span class="badge serial-multi-doc-warning" style="background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; font-size: 0.64rem; font-weight: 800; padding: 1px 4px; border-radius: 3px; white-space: nowrap;" title="複数伝票に重複登録されています: ${escapeHtml(conflictDocNumsStr)}">
+          ⚠️ ${rowDocRefs.length}伝票重複 (${escapeHtml(conflictDocNumsStr)})
+        </span>
       </div>
-    ` : `<span style="color: #94a3b8; font-size: 0.72rem; white-space: nowrap;">未紐付</span>`;
+    ` : '';
+
+    const docLinkHtml = effectiveDocNum ? `
+      <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px; white-space: nowrap;">
+        <div style="display: flex; align-items: center; gap: 3px; white-space: nowrap;">
+          <button type="button" class="btn btn-xs btn-outline-primary" onclick="window.openInvoiceFromSerial('${escapeHtml(effectiveDocId)}', '${escapeHtml(effectiveDocNum)}')" title="該当の納品請求書を開く" style="font-family: monospace; font-weight: 700; padding: 1px 4px; font-size: 0.72rem; white-space: nowrap;">
+            📄 ${escapeHtml(effectiveDocNum)}
+          </button>
+          ${isParentLinked ? `<span style="font-size: 0.6rem; color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe; padding: 0 3px; border-radius: 2px; white-space: nowrap;" title="本体(${parentBody.serialNumber})と自動連動">連動</span>` : ''}
+        </div>
+        ${conflictBadgeHtml}
+      </div>
+    ` : (isMultiDocConflict ? conflictBadgeHtml : `<span style="color: #94a3b8; font-size: 0.72rem; white-space: nowrap;">未紐付</span>`);
 
     // ステータスの表示判定（本体が出荷済みなら組込バッテリーも自動で出荷済み連動表示、デモ機ならデモ機連動表示）
     const effectiveStatus = (parentBody && parentBody.status === 'shipped' && s.status === 'bundled') ? 'shipped' :
       (parentBody && parentBody.status === 'demo' && s.status === 'bundled') ? 'demo' : s.status;
 
     html += `
-      <tr style="border-bottom: 1px solid #e2e8f0; ${isParentLinked ? 'background: #fbfdff;' : ''}">
+      <tr style="border-bottom: 1px solid #e2e8f0; ${isMultiDocConflict ? 'background: #fef2f2;' : (isParentLinked ? 'background: #fbfdff;' : '')}">
         <!-- シリアル番号（1行折り返しなし） -->
         <td style="padding: 6px 6px; white-space: nowrap;">
           <div style="display: flex; align-items: center; gap: 3px; white-space: nowrap;">
@@ -29171,6 +29434,7 @@ function renderInventoryLotTable() {
     return;
   }
 
+  const serialActiveDocMap = buildSerialActiveDocMap();
   let html = `
     <table class="inv-table">
       <thead>
@@ -33175,9 +33439,26 @@ function updateSerialAssignPreview() {
   const batSerials = [];
   const chgSerials = [];
   const otherSerials = [];
+  const snCounts = new Map();
+
+  selects.forEach(sel => {
+    const valUpper = String(sel.value || '').trim().toUpperCase();
+    if (valUpper) {
+      snCounts.set(valUpper, (snCounts.get(valUpper) || 0) + 1);
+    }
+  });
+  const dupSerials = [];
 
   selects.forEach(sel => {
     const sn = sel.value;
+    const valUpper = String(sn || '').trim().toUpperCase();
+    const isDup = Boolean(valUpper && (snCounts.get(valUpper) || 0) > 1);
+    if (isDup && !dupSerials.includes(sn)) {
+      dupSerials.push(sn);
+    }
+    sel.style.borderColor = isDup ? '#ef4444' : '';
+    sel.style.backgroundColor = isDup ? '#fef2f2' : '';
+
     if (!sn) return;
     const selectedOpt = sel.options[sel.selectedIndex];
     const cost = Number(selectedOpt ? selectedOpt.dataset.cost : 0) || 0;
@@ -33194,6 +33475,17 @@ function updateSerialAssignPreview() {
       otherSerials.push(sn);
     }
   });
+
+  const dupWarnEl = document.getElementById('serialAssignDuplicateWarning');
+  if (dupWarnEl) {
+    if (dupSerials.length > 0) {
+      dupWarnEl.textContent = `⚠️ 同一セット内で同じシリアル番号（${dupSerials.join(', ')}）が重複選択されています。別のシリアルを選択してください。`;
+      dupWarnEl.style.display = 'block';
+    } else {
+      dupWarnEl.textContent = '';
+      dupWarnEl.style.display = 'none';
+    }
+  }
 
   // セット品非シリアル構成品の原価も加算
   const idx = Number(DOM.serialAssignItemIndex.value);
@@ -33275,29 +33567,80 @@ function confirmSerialAssign() {
     }
   });
 
-  // 他伝票で既に出荷済みのシリアルが含まれる場合は確認ダイアログを表示
+  // 1. 同一セット・モーダル内での重複選択チェック（絶対防止）
+  const seenSnCounts = new Map();
+  const internalDupSerials = [];
+  assigned.forEach(as => {
+    const snUpper = String(as.serialNumber || '').trim().toUpperCase();
+    if (!snUpper) return;
+    const nextCnt = (seenSnCounts.get(snUpper) || 0) + 1;
+    seenSnCounts.set(snUpper, nextCnt);
+    if (nextCnt === 2) {
+      internalDupSerials.push(as.serialNumber);
+    }
+  });
+  if (internalDupSerials.length > 0) {
+    alert(`⚠️ 同一セット内で同じシリアル番号（${internalDupSerials.join(', ')}）が重複選択されています。\n異なるシリアル番号を選択してください。`);
+    return;
+  }
+
+  // 2. 他伝票出荷済・別本体組込済（bundled）・その他在庫外シリアルからの切り替え時は確認ダイアログを表示
   if (currentDoc.docType !== 'estimate' && typeof getInventorySerialList === 'function') {
     const allSerials = getInventorySerialList();
     const curDocId = String(currentDoc.id || '').trim();
     const curDocNo = String(currentDoc.docNumber || '').trim();
-    const conflictOtherShipped = assigned.filter(as => {
+    const selectedBodyUppers = new Set(bodySerials.map(s => String(s || '').trim().toUpperCase()).filter(Boolean));
+    const statusLabels = {
+      demo: 'デモ機',
+      maintenance: '保守/貸出中',
+      defective: '不良/廃棄'
+    };
+    const conflictWarnings = [];
+
+    assigned.forEach(as => {
       const snUpper = String(as.serialNumber || '').trim().toUpperCase();
-      if (!snUpper) return false;
+      if (!snUpper) return;
       const rec = allSerials.find(s => String(s.serialNumber || '').trim().toUpperCase() === snUpper);
-      if (!rec || rec.status !== 'shipped') return false;
+      if (!rec) return;
+
       const recDocId = String(rec.docId || rec.invoiceId || '').trim();
       const recDocNo = String(rec.docNumber || rec.invoiceNumber || '').trim();
       const sameDoc = (curDocId && recDocId === curDocId) || (curDocNo && recDocNo === curDocNo);
-      return !sameDoc && Boolean(recDocId || recDocNo);
+
+      if (rec.status === 'shipped' && !sameDoc && (recDocId || recDocNo)) {
+        const ref = recDocNo || recDocId || '別伝票';
+        conflictWarnings.push(`${as.serialNumber}（現在: 別伝票 ${ref} に出荷済）`);
+        return;
+      }
+
+      // 別本体への組込判定（rec.bundledWith、または他の本体レコードの batterySerials / chargerSerial 参照）
+      let bundledParentUpper = String(rec.bundledWith || '').trim().toUpperCase();
+      if (!bundledParentUpper) {
+        const parentObj = allSerials.find(p => p && String(p.serialNumber || '').trim().toUpperCase() !== snUpper && (
+          (Array.isArray(p.batterySerials) && p.batterySerials.some(b => String(b || '').trim().toUpperCase() === snUpper)) ||
+          String(p.chargerSerial || '').trim().toUpperCase() === snUpper
+        ));
+        if (parentObj) {
+          bundledParentUpper = String(parentObj.serialNumber || '').trim().toUpperCase();
+        }
+      }
+      if ((rec.status === 'bundled' || bundledParentUpper) && bundledParentUpper && !selectedBodyUppers.has(bundledParentUpper)) {
+        conflictWarnings.push(`${as.serialNumber}（現在: 本体 ${bundledParentUpper} にセット組込済 → 切り離して組込）`);
+        return;
+      }
+
+      if (rec.status !== 'in_stock' && rec.status !== 'shipped' && rec.status !== 'bundled') {
+        const label = statusLabels[rec.status] || rec.status;
+        conflictWarnings.push(`${as.serialNumber}（現在ステータス: ${label}）`);
+      }
     });
-    if (conflictOtherShipped.length > 0) {
-      const details = conflictOtherShipped.map(as => {
-        const snUpper = String(as.serialNumber || '').trim().toUpperCase();
-        const rec = allSerials.find(s => String(s.serialNumber || '').trim().toUpperCase() === snUpper);
-        const ref = rec?.docNumber || rec?.invoiceNumber || rec?.docId || '別伝票';
-        return `${as.serialNumber}（現在: ${ref}）`;
-      }).join('、');
-      const ok = window.confirm(`以下のシリアルは現在ほかの伝票に出荷済として紐づいています：\n${details}\n\nこの伝票へ付け替えてもよろしいですか？`);
+
+    if (conflictWarnings.length > 0) {
+      const ok = window.confirm(
+        `⚠️ 在庫中以外のシリアル（他伝票出荷済・別本体組込済など）が選択されています：\n\n` +
+        conflictWarnings.map(w => `・${w}`).join('\n') +
+        `\n\n現在の紐づけを切り替えて、この伝票へ付け替えてもよろしいですか？`
+      );
       if (!ok) return;
     }
   }
