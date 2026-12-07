@@ -942,14 +942,21 @@ const DOM = {
 // 初期化
 // ==========================================================================
 function initApp() {
-  // 保存されたアクティブドキュメントがあるか確認
+  // 保存されたアクティブドキュメントがあるか確認（空オブジェクト {} 等は無効とみなす）
   const saved = loadActiveDoc();
   const profile = loadIssuerProfile() || {};
+  const isValidSaved = !!(saved && typeof saved === 'object' && (saved.id || saved.docNumber || Array.isArray(saved.items)));
 
-  if (saved) {
+  if (isValidSaved) {
     currentDoc = saved;
+    if (!Array.isArray(currentDoc.items)) {
+      currentDoc.items = (currentDoc.fullDoc && Array.isArray(currentDoc.fullDoc.items)) ? currentDoc.fullDoc.items : [];
+    }
+    if (!currentDoc.client || typeof currentDoc.client !== 'object') {
+      currentDoc.client = { name: currentDoc.clientName || '', honorific: '御中' };
+    }
     normalizeLoadedDocLanguage(currentDoc);
-    if (!currentDoc.issuer) currentDoc.issuer = {};
+    if (!currentDoc.issuer || typeof currentDoc.issuer !== 'object') currentDoc.issuer = {};
     // プロファイルの最新自社情報をベースに確実に補完
     currentDoc.issuer = {
       ...profile,
@@ -973,10 +980,21 @@ function initApp() {
     if (!currentDoc.issuer.stampDataUrl) currentDoc.issuer.stampDataUrl = generateCompanyStamp(currentDoc.issuer.name);
   }
 
-  // UIへ反映（起動直後の描画ではサーバーへ重複/空データ上書き送信しない）
-  populateFormFromDoc();
-  updateThemeColor(currentDoc.themeColor || 'indigo');
-  renderAll({ skipSave: true });
+  // UIへ反映（万一初期書類データの描画で例外が出てもイベントリスナー登録を止めない）
+  try {
+    populateFormFromDoc();
+    updateThemeColor(currentDoc.themeColor || 'indigo');
+    renderAll({ skipSave: true });
+  } catch (initRenderErr) {
+    console.error('【初期描画エラー回復】不正なアクティブ書類データのため白紙へフォールバックします:', initRenderErr);
+    currentDoc = createEmptyInvoice('invoice');
+    currentDoc.issuer = { ...profile, ...(currentDoc.issuer || {}) };
+    try {
+      populateFormFromDoc();
+      updateThemeColor(currentDoc.themeColor || 'indigo');
+      renderAll({ skipSave: true });
+    } catch (_) { }
+  }
 
   // イベントリスナーを接続
   setupEventListeners();
@@ -1570,6 +1588,15 @@ function formatClientDisplayName(name) {
 }
 
 function populateFormFromDoc() {
+  if (!currentDoc || typeof currentDoc !== 'object') {
+    currentDoc = createEmptyInvoice('invoice');
+  }
+  if (!Array.isArray(currentDoc.items)) {
+    currentDoc.items = (currentDoc.fullDoc && Array.isArray(currentDoc.fullDoc.items)) ? currentDoc.fullDoc.items : [];
+  }
+  if (!currentDoc.client || typeof currentDoc.client !== 'object') {
+    currentDoc.client = { name: currentDoc.clientName || '', honorific: '御中' };
+  }
   normalizeLoadedDocLanguage(currentDoc);
   if (typeof syncExportSettingsFormFromDoc === 'function') {
     syncExportSettingsFormFromDoc(true);
@@ -4939,10 +4966,18 @@ function renderSheetItemsTable(items = []) {
 // エディタ用明細入力カードのレンダリング
 // ==========================================================================
 function renderItemInputCards() {
+  if (!DOM.itemsContainer) return;
   DOM.itemsContainer.innerHTML = '';
+  if (!currentDoc || typeof currentDoc !== 'object') {
+    currentDoc = createEmptyInvoice('invoice');
+  }
+  if (!Array.isArray(currentDoc.items)) {
+    currentDoc.items = [];
+  }
   updateItemCountBadge();
 
   currentDoc.items.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return;
     // DP-5000 / DP-MS の場合、未設定なら在庫シリアルの若番を自動割り当て
     autoAssignYoungestSerialIfNeeded(item, currentDoc.items);
 
@@ -26294,8 +26329,11 @@ async function handleClockIn() {
   }
 
   try {
-    // 打刻前に最新のクラウド勤怠を同期
-    await syncAttendanceWithServer().catch(() => {});
+    // 打刻前に最新のクラウド勤怠を同期（通信詰まり時は最大2.5秒で打ち切ってローカル打刻へ進む）
+    await Promise.race([
+      syncAttendanceWithServer().catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 2500))
+    ]);
 
     const existing = getTodayAttendance();
     if (existing && existing.clockIn) {
@@ -26329,8 +26367,11 @@ async function handleClockOut() {
   }
 
   try {
-    // 1. 打刻前にクラウドから最新状態を同期（PC等他端末での出勤打刻を即座に取り込み）
-    await syncAttendanceWithServer().catch(() => {});
+    // 1. 打刻前にクラウドから最新状態を同期（通信詰まり時は最大2.5秒で打ち切ってローカル打刻へ進む）
+    await Promise.race([
+      syncAttendanceWithServer().catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 2500))
+    ]);
 
     const todayRec = getTodayAttendance();
     if (todayRec && todayRec.clockOut) {
@@ -26347,7 +26388,7 @@ async function handleClockOut() {
       }
     }
 
-    // 2. 退勤打刻実行（ローカルおよびFirestoreサーバーへ確実に永続化）
+    // 2. 退勤打刻実行（ローカル即時反映およびサーバー永続化）
     const rec = await clockOutToday();
     console.log("【勤怠打刻:退勤】サーバー永続化成功", rec);
     showToast(`退勤打刻しました（${rec ? rec.clockOut : ''}）。お疲れ様でした！`, 'success');
@@ -26360,6 +26401,9 @@ async function handleClockOut() {
     updateAttendanceUI();
   }
 }
+
+window.handleClockIn = handleClockIn;
+window.handleClockOut = handleClockOut;
 
 function renderAttendanceHistoryTable() {
   const tableBody = DOM.attendanceTableBody || document.getElementById('attendanceTableBody');

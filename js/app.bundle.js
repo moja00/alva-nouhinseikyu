@@ -5323,7 +5323,20 @@ function loadActiveDoc() {
     const raw = localStorage.getItem(KEYS.ACTIVE_DOC);
     if (!raw) return null;
     const doc = JSON.parse(raw);
-    if (doc && typeof syncEndUsersToDocItems === 'function') {
+    // 空オブジェクト {}（クリア済みactive_doc）や不正なオブジェクトは null 扱いにして白紙フォールバックさせる
+    if (!doc || typeof doc !== 'object' || (!doc.id && !doc.docNumber && !Array.isArray(doc.items))) {
+      return null;
+    }
+    if (!Array.isArray(doc.items)) {
+      doc.items = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : [];
+    }
+    if (!doc.client || typeof doc.client !== 'object') {
+      doc.client = { name: doc.clientName || '', honorific: '御中' };
+    }
+    if (!doc.issuer || typeof doc.issuer !== 'object') {
+      doc.issuer = {};
+    }
+    if (typeof syncEndUsersToDocItems === 'function') {
       syncEndUsersToDocItems(doc);
     }
     return doc;
@@ -6402,17 +6415,28 @@ async function apiFetch(path, options = {}) {
     headers
   };
 
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 30000;
   let lastErr = null;
   let response = null;
 
   for (const url of candidates) {
+    let controller = null;
+    let timerId = null;
     try {
-      const res = await fetch(url, fetchOpts);
+      const perAttemptOpts = { ...fetchOpts };
+      if (!perAttemptOpts.signal && typeof AbortController !== 'undefined') {
+        controller = new AbortController();
+        perAttemptOpts.signal = controller.signal;
+        timerId = setTimeout(() => controller.abort(), timeoutMs);
+      }
+      const res = await fetch(url, perAttemptOpts);
+      if (timerId) clearTimeout(timerId);
       if (res.status !== 404 && res.status !== 405) {
         response = res;
         break;
       }
     } catch (e) {
+      if (timerId) clearTimeout(timerId);
       lastErr = e;
     }
   }
@@ -6538,7 +6562,7 @@ async function saveServerIssuerProfile(issuer) {
 }
 async function fetchServerAttendance() {
   try {
-    const res = await apiFetch('attendance', { cache: 'no-store' });
+    const res = await apiFetch('attendance', { cache: 'no-store', timeoutMs: 8000 });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) return data;
@@ -6554,7 +6578,8 @@ async function saveServerAttendance(attendanceList) {
     const res = await apiFetch('attendance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(attendanceList)
+      body: JSON.stringify(attendanceList),
+      timeoutMs: 8000
     });
     if (res.ok) {
       console.log("【勤怠サーバー保存】成功");
@@ -8095,8 +8120,17 @@ async function syncAuxiliaryMastersWithServer() {
     const serverActiveDoc = await fetchServerActiveDoc();
     const localActiveDoc = loadActiveDoc();
 
-    if (serverActiveDoc) {
+    const isValidServerDoc = serverActiveDoc && typeof serverActiveDoc === 'object' && (serverActiveDoc.id || serverActiveDoc.docNumber || Array.isArray(serverActiveDoc.items));
+    if (isValidServerDoc) {
+      if (!Array.isArray(serverActiveDoc.items)) {
+        serverActiveDoc.items = (serverActiveDoc.fullDoc && Array.isArray(serverActiveDoc.fullDoc.items)) ? serverActiveDoc.fullDoc.items : [];
+      }
       localStorageSetItemOnly(KEYS.ACTIVE_DOC, JSON.stringify(serverActiveDoc));
+    } else if (serverActiveDoc && typeof serverActiveDoc === 'object' && Object.keys(serverActiveDoc).length === 0) {
+      // サーバー側がクリア済みの空オブジェクト {} の場合はローカルの不正データ残存を防ぐ
+      if (!localActiveDoc) {
+        localStorage.removeItem(KEYS.ACTIVE_DOC);
+      }
     } else if (hadLocalActiveDoc && localActiveDoc) {
       await saveServerActiveDoc(localActiveDoc);
     }
@@ -16590,14 +16624,21 @@ const DOM = {
 // 初期化
 // ==========================================================================
 function initApp() {
-  // 保存されたアクティブドキュメントがあるか確認
+  // 保存されたアクティブドキュメントがあるか確認（空オブジェクト {} 等は無効とみなす）
   const saved = loadActiveDoc();
   const profile = loadIssuerProfile() || {};
+  const isValidSaved = !!(saved && typeof saved === 'object' && (saved.id || saved.docNumber || Array.isArray(saved.items)));
 
-  if (saved) {
+  if (isValidSaved) {
     currentDoc = saved;
+    if (!Array.isArray(currentDoc.items)) {
+      currentDoc.items = (currentDoc.fullDoc && Array.isArray(currentDoc.fullDoc.items)) ? currentDoc.fullDoc.items : [];
+    }
+    if (!currentDoc.client || typeof currentDoc.client !== 'object') {
+      currentDoc.client = { name: currentDoc.clientName || '', honorific: '御中' };
+    }
     normalizeLoadedDocLanguage(currentDoc);
-    if (!currentDoc.issuer) currentDoc.issuer = {};
+    if (!currentDoc.issuer || typeof currentDoc.issuer !== 'object') currentDoc.issuer = {};
     // プロファイルの最新自社情報をベースに確実に補完
     currentDoc.issuer = {
       ...profile,
@@ -16621,10 +16662,21 @@ function initApp() {
     if (!currentDoc.issuer.stampDataUrl) currentDoc.issuer.stampDataUrl = generateCompanyStamp(currentDoc.issuer.name);
   }
 
-  // UIへ反映（起動直後の描画ではサーバーへ重複/空データ上書き送信しない）
-  populateFormFromDoc();
-  updateThemeColor(currentDoc.themeColor || 'indigo');
-  renderAll({ skipSave: true });
+  // UIへ反映（万一初期書類データの描画で例外が出てもイベントリスナー登録を止めない）
+  try {
+    populateFormFromDoc();
+    updateThemeColor(currentDoc.themeColor || 'indigo');
+    renderAll({ skipSave: true });
+  } catch (initRenderErr) {
+    console.error('【初期描画エラー回復】不正なアクティブ書類データのため白紙へフォールバックします:', initRenderErr);
+    currentDoc = createEmptyInvoice('invoice');
+    currentDoc.issuer = { ...profile, ...(currentDoc.issuer || {}) };
+    try {
+      populateFormFromDoc();
+      updateThemeColor(currentDoc.themeColor || 'indigo');
+      renderAll({ skipSave: true });
+    } catch (_) { }
+  }
 
   // イベントリスナーを接続
   setupEventListeners();
@@ -17218,6 +17270,15 @@ function formatClientDisplayName(name) {
 }
 
 function populateFormFromDoc() {
+  if (!currentDoc || typeof currentDoc !== 'object') {
+    currentDoc = createEmptyInvoice('invoice');
+  }
+  if (!Array.isArray(currentDoc.items)) {
+    currentDoc.items = (currentDoc.fullDoc && Array.isArray(currentDoc.fullDoc.items)) ? currentDoc.fullDoc.items : [];
+  }
+  if (!currentDoc.client || typeof currentDoc.client !== 'object') {
+    currentDoc.client = { name: currentDoc.clientName || '', honorific: '御中' };
+  }
   normalizeLoadedDocLanguage(currentDoc);
   if (typeof syncExportSettingsFormFromDoc === 'function') {
     syncExportSettingsFormFromDoc(true);
@@ -20587,10 +20648,18 @@ function renderSheetItemsTable(items = []) {
 // エディタ用明細入力カードのレンダリング
 // ==========================================================================
 function renderItemInputCards() {
+  if (!DOM.itemsContainer) return;
   DOM.itemsContainer.innerHTML = '';
+  if (!currentDoc || typeof currentDoc !== 'object') {
+    currentDoc = createEmptyInvoice('invoice');
+  }
+  if (!Array.isArray(currentDoc.items)) {
+    currentDoc.items = [];
+  }
   updateItemCountBadge();
 
   currentDoc.items.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return;
     // DP-5000 / DP-MS の場合、未設定なら在庫シリアルの若番を自動割り当て
     autoAssignYoungestSerialIfNeeded(item, currentDoc.items);
 
@@ -41942,8 +42011,11 @@ async function handleClockIn() {
   }
 
   try {
-    // 打刻前に最新のクラウド勤怠を同期
-    await syncAttendanceWithServer().catch(() => {});
+    // 打刻前に最新のクラウド勤怠を同期（通信詰まり時は最大2.5秒で打ち切ってローカル打刻へ進む）
+    await Promise.race([
+      syncAttendanceWithServer().catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 2500))
+    ]);
 
     const existing = getTodayAttendance();
     if (existing && existing.clockIn) {
@@ -41977,8 +42049,11 @@ async function handleClockOut() {
   }
 
   try {
-    // 1. 打刻前にクラウドから最新状態を同期（PC等他端末での出勤打刻を即座に取り込み）
-    await syncAttendanceWithServer().catch(() => {});
+    // 1. 打刻前にクラウドから最新状態を同期（通信詰まり時は最大2.5秒で打ち切ってローカル打刻へ進む）
+    await Promise.race([
+      syncAttendanceWithServer().catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 2500))
+    ]);
 
     const todayRec = getTodayAttendance();
     if (todayRec && todayRec.clockOut) {
@@ -41995,7 +42070,7 @@ async function handleClockOut() {
       }
     }
 
-    // 2. 退勤打刻実行（ローカルおよびFirestoreサーバーへ確実に永続化）
+    // 2. 退勤打刻実行（ローカル即時反映およびサーバー永続化）
     const rec = await clockOutToday();
     console.log("【勤怠打刻:退勤】サーバー永続化成功", rec);
     showToast(`退勤打刻しました（${rec ? rec.clockOut : ''}）。お疲れ様でした！`, 'success');
@@ -42008,6 +42083,9 @@ async function handleClockOut() {
     updateAttendanceUI();
   }
 }
+
+window.handleClockIn = handleClockIn;
+window.handleClockOut = handleClockOut;
 
 function renderAttendanceHistoryTable() {
   const tableBody = DOM.attendanceTableBody || document.getElementById('attendanceTableBody');
