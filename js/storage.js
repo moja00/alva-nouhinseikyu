@@ -8833,7 +8833,7 @@ export function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
 
   return list.filter(s => {
     if (!s) return false;
-    if (s.status !== 'in_stock') return false;
+    if (!options?.includeNonStock && s.status !== 'in_stock') return false;
 
     const sId = String(s.itemId || s.inventoryId || '').trim();
     const sName = String(s.itemName || '').trim();
@@ -8860,25 +8860,25 @@ export function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
     // 2. 急速充電器の引当
     if (isTargetChg) {
       if (!isThisChg) return false;
-      // 他の本体に組込中のものは除外（在庫中未組込のもののみ）
-      if (s.status === 'bundled' || s.bundledWith) return false;
+      // 他の本体に組込中のものは除外（includeNonStock時は表示）
+      if (!options?.includeNonStock && (s.status === 'bundled' || s.bundledWith)) return false;
       return true;
     }
 
     // 3. バッテリーの引当（個別の型番指定がある場合は優先絞り込み）
     if (isTargetBtCs) {
       if (!isThisBtCs) return false;
-      if (s.status === 'bundled' || s.bundledWith) return false;
+      if (!options?.includeNonStock && (s.status === 'bundled' || s.bundledWith)) return false;
       return true;
     }
     if (isTargetBtSk) {
       if (!isThisBtSk) return false;
-      if (s.status === 'bundled' || s.bundledWith) return false;
+      if (!options?.includeNonStock && (s.status === 'bundled' || s.bundledWith)) return false;
       return true;
     }
     if (isTargetBat) {
       if (!isThisBat) return false;
-      if (s.status === 'bundled' || s.bundledWith) return false;
+      if (!options?.includeNonStock && (s.status === 'bundled' || s.bundledWith)) return false;
       return true;
     }
 
@@ -9195,6 +9195,40 @@ export function assignBundleComponentsToBody(bodySerialNumber, batterySerialNumb
 
     const nowIso = new Date().toISOString();
     const isBodyShipped = bodySerial.status === 'shipped';
+
+    // 0. 新たに組み込む充電器・バッテリーが既に他本体の batterySerials / chargerSerial に登録されている場合は同一リスト上で先に切り離す
+    //    ※ saveInventorySerial 等を個別呼び出しすると getInventorySerialList() 内の syncBundledBatteriesWithParents が旧親へ逆同期するため同一トランザクションで更新する
+    const incomingChildSet = new Set([...cleanBatSns, ...(cleanChgSn ? [cleanChgSn] : [])]);
+    if (incomingChildSet.size > 0) {
+      serialList.forEach(otherBody => {
+        if (!otherBody || String(otherBody.serialNumber || '').trim().toUpperCase() === cleanBodySn) return;
+        let detached = false;
+        if (Array.isArray(otherBody.batterySerials)) {
+          const nextBats = otherBody.batterySerials.filter(b => !incomingChildSet.has(String(b || '').trim().toUpperCase()));
+          if (nextBats.length !== otherBody.batterySerials.length) {
+            otherBody.batterySerials = nextBats;
+            detached = true;
+          }
+        }
+        if (otherBody.chargerSerial && incomingChildSet.has(String(otherBody.chargerSerial).trim().toUpperCase())) {
+          otherBody.chargerSerial = '';
+          detached = true;
+        }
+        if (detached) {
+          const remainBats = Array.isArray(otherBody.batterySerials) ? otherBody.batterySerials : [];
+          if (remainBats.length === 0 && !otherBody.chargerSerial) {
+            otherBody.isBundled = false;
+            otherBody.note = (otherBody.note || '').replace(/\s*\[セット構成:[^\]]+\]/g, '').trim();
+          } else {
+            const bTxt = remainBats.join(', ') || '未割当';
+            const cTxt = otherBody.chargerSerial || '未割当';
+            const baseOtherNote = (otherBody.note || '').replace(/\s*\[セット品化済:[^\]]+\]/g, '').replace(/\s*\[セット構成:[^\]]+\]/g, '').trim();
+            otherBody.note = (baseOtherNote ? baseOtherNote + ' ' : '') + `[セット構成: 🔋 ${bTxt} / ⚡ 充電器 ${cTxt}]`;
+          }
+          otherBody.updatedAt = nowIso;
+        }
+      });
+    }
 
     // 1. 旧充電器の紐付け解除（もし別の充電器が割り当てられていた場合）
     if (bodySerial.chargerSerial && bodySerial.chargerSerial !== cleanChgSn) {
