@@ -5261,17 +5261,36 @@ function renderItemInputCards() {
         const newUnitPrice = Math.abs(Number(item.unitPrice) || 0);
         const currentMasterList = (typeof getItemMasterList === 'function') ? getItemMasterList(false) : [];
         const normKey = (typeof getMasterKey === 'function') ? getMasterKey(cleanName) : cleanName.toLowerCase();
-        const existingMaster = currentMasterList.find(m => m && (
-          (typeof getMasterKey === 'function' ? getMasterKey(m.name || '') : String(m.name || '').trim().toLowerCase()) === normKey
-        ));
+        const lineNameEnKey = item.nameEn ? ((typeof getMasterKey === 'function') ? getMasterKey(item.nameEn) : item.nameEn.toLowerCase()) : '';
+        const lineSkuUp = String(item.sku || '').trim().toUpperCase();
+        const existingMaster = currentMasterList.find(m => {
+          if (!m) return false;
+          if ((item.productId && m.id === item.productId) || (item.itemId && m.id === item.itemId)) return true;
+          if (lineSkuUp && m.sku && String(m.sku).trim().toUpperCase() === lineSkuUp) return true;
+          const mNameKey = (typeof getMasterKey === 'function') ? getMasterKey(m.name || '') : String(m.name || '').trim().toLowerCase();
+          const mNameEnKey = (typeof getMasterKey === 'function') ? getMasterKey(m.nameEn || '') : String(m.nameEn || '').trim().toLowerCase();
+          if (normKey && mNameKey === normKey) return true;
+          if (normKey && mNameEnKey && mNameEnKey === normKey) return true;
+          if (lineNameEnKey && mNameEnKey && mNameEnKey === lineNameEnKey) return true;
+          return false;
+        });
 
-        console.log('【伝票明細→マスタ登録】実行開始', { cleanName, newUnitPrice, existingMasterId: existingMaster ? existingMaster.id : null });
+        const isMatchedByEnglishAlias = Boolean(
+          existingMaster &&
+          existingMaster.name &&
+          ((typeof getMasterKey === 'function' ? getMasterKey(existingMaster.name) : existingMaster.name.toLowerCase()) !== normKey)
+        );
+
+        console.log('【伝票明細→マスタ登録】実行開始', { cleanName, newUnitPrice, existingMasterId: existingMaster ? existingMaster.id : null, isMatchedByEnglishAlias });
 
         if (existingMaster) {
           const curPriceStr = (Number(existingMaster.unitPrice) || 0).toLocaleString();
           const newPriceStr = newUnitPrice.toLocaleString();
+          const msgHead = isMatchedByEnglishAlias
+            ? `英語表記／SKU「${cleanName}」は国内商品「${existingMaster.name}」と既に紐づいています（国内呼び名「${existingMaster.name}」は維持されます）。\n\n`
+            : `商品マスタに同名の商品「${existingMaster.name}」がすでに登録されています。\n\n`;
           const ok = confirm(
-            `商品マスタに同名の商品「${existingMaster.name}」がすでに登録されています。\n\n` +
+            msgHead +
             `現在のマスタ単価: ¥${curPriceStr}\n` +
             `今回の伝票単価: ¥${newPriceStr}\n\n` +
             `既存マスタの内容（単価・単位・税率など）を上書き更新してもよろしいですか？`
@@ -5284,8 +5303,12 @@ function renderItemInputCards() {
 
         const saved = saveItemToMaster({
           id: existingMaster ? existingMaster.id : undefined,
-          name: cleanName,
-          unit: item.unit || '式',
+          name: isMatchedByEnglishAlias ? existingMaster.name : cleanName,
+          sku: item.sku || (existingMaster ? existingMaster.sku : ''),
+          nameEn: item.nameEn || (isMatchedByEnglishAlias ? cleanName : (existingMaster ? existingMaster.nameEn : '')),
+          hsCode: item.hsCode || (existingMaster ? existingMaster.hsCode : ''),
+          unitEn: item.unitEn || (existingMaster ? existingMaster.unitEn : ''),
+          unit: item.unit || (existingMaster ? existingMaster.unit : '式'),
           unitPrice: newUnitPrice,
           userPrice: Number(item.userPrice) || 0,
           taxRate: item.taxRate !== undefined ? Number(item.taxRate) : 10,
@@ -5294,12 +5317,13 @@ function renderItemInputCards() {
         if (saved && saved.id) {
           item.itemId = saved.id;
           item.productId = saved.id;
+          if (saved.sku && !item.sku) item.sku = saved.sku;
         }
         if (typeof renderItemMasterList === 'function') renderItemMasterList();
         if (typeof renderInventoryTable === 'function') renderInventoryTable();
         if (typeof populateSerialMgmtItemSelects === 'function') populateSerialMgmtItemSelects();
         console.log('【伝票明細→マスタ登録】完了', saved);
-        showToast(existingMaster ? `「${cleanName}」の商品マスタを上書き更新しました` : `「${cleanName}」を商品マスタに登録しました`, 'success');
+        showToast(existingMaster ? `「${saved?.name || cleanName}」の商品マスタを更新しました` : `「${cleanName}」を商品マスタに登録しました`, 'success');
       });
     }
 
@@ -9290,6 +9314,8 @@ function handleSaveItemMaster(e) {
         linkedInv.itemId = savedProd.id;
         linkedInv.name = savedProd.name;
         if (savedProd.sku !== undefined) linkedInv.sku = savedProd.sku;
+        if (savedProd.nameEn !== undefined) linkedInv.nameEn = savedProd.nameEn;
+        if (savedProd.hsCode !== undefined) linkedInv.hsCode = savedProd.hsCode;
         linkedInv.hasSerial = Boolean(savedProd.hasSerial);
         saveInventoryItem(linkedInv);
       }
@@ -9344,6 +9370,8 @@ function renderItemMasterList(searchQuery = '') {
   if (q) {
     filtered = filtered.filter(item =>
       (item.name && item.name.toLowerCase().includes(q)) ||
+      (item.nameEn && item.nameEn.toLowerCase().includes(q)) ||
+      (item.hsCode && item.hsCode.toLowerCase().includes(q)) ||
       (item.sku && item.sku.toLowerCase().includes(q)) ||
       (item.orderSku && item.orderSku.toLowerCase().includes(q)) ||
       (item.orderName && item.orderName.toLowerCase().includes(q)) ||
@@ -9392,6 +9420,13 @@ function renderItemMasterList(searchQuery = '') {
           </div>
         </div>
         ${item.note ? `<div class="master-item-note">${escapeHtml(item.note)}</div>` : ''}
+        ${(item.nameEn || item.hsCode) ? `
+          <div style="margin-top: 4px; font-size: 0.74rem; background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; padding: 3px 8px; border-radius: 5px; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <strong>🌐 輸出表記:</strong>
+            ${item.nameEn ? `<span>${escapeHtml(item.nameEn)}</span>` : ''}
+            ${item.hsCode ? `<span style="font-family: monospace; background: #dcfce7; padding: 0 5px; border-radius: 3px; font-weight: 700;">HS: ${escapeHtml(item.hsCode)}</span>` : ''}
+          </div>
+        ` : ''}
         ${(item.orderSku || item.orderName || Number(item.orderPrice) > 0) ? `
           <div style="margin-top: 4px; font-size: 0.74rem; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; padding: 3px 8px; border-radius: 5px; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
             <strong>📋 発注用:</strong>
@@ -9437,6 +9472,9 @@ function renderItemMasterList(searchQuery = '') {
         sku: item.sku || '',
         hasSerial: !!item.hasSerial,
         name: formatDocItemNameWithSku({ name: item.name, sku: item.sku }),
+        nameEn: item.nameEn || '',
+        unitEn: item.unitEn || '',
+        hsCode: item.hsCode || '',
         quantity: 1,
         unit: item.unit || '式',
         unitPrice: defaultPrice,

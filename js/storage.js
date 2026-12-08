@@ -131,8 +131,8 @@ function appendDeletedIdToKey(storageKey, id, builtInIds = []) {
   } catch (e) { }
 }
 
-const PURGED_ITEM_IDS = ['prod_1794963615636_usf7'];
-const PURGED_INVENTORY_IDS = ['inv_prod_1794963615636_usf7'];
+const PURGED_ITEM_IDS = ['prod_1794963615636_usf7', 'prod_1796708770690_oz2l'];
+const PURGED_INVENTORY_IDS = ['inv_prod_1794963615636_usf7', 'inv_prod_1796708770690_oz2l'];
 
 export function getDeletedItemIds() {
   return getDeletedIdSetFromKey(KEYS.DELETED_ITEM_IDS, PURGED_ITEM_IDS);
@@ -1700,17 +1700,46 @@ export function getHistoryList(includeSuperseded = false) {
 export function resolveInventoryMasterCostForLine(item, invList = null, lotsList = null) {
   if (!item || (Number(item.unitPrice) || 0) <= 0) return 0;
   const list = Array.isArray(invList) ? invList : getInventoryList();
+  const itemMasters = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
   const normName = String(item.name || '').replace(/[\u3000\s]+/g, ' ').trim();
-  const sku = String(item.sku || '').trim();
+  const normNameKey = getMasterKey(normName);
+  const normNameEnKey = item.nameEn ? getMasterKey(item.nameEn) : '';
+  const skuUpper = String(item.sku || '').trim().toUpperCase();
+
+  // 商品マスタに nameEn 等で紐づくレコードがあればその ID / SKU も照合候補に加える
+  const matchedMaster = itemMasters.find(m => m && (
+    (item.productId && m.id === item.productId) ||
+    (item.itemId && m.id === item.itemId) ||
+    (skuUpper && m.sku && String(m.sku).trim().toUpperCase() === skuUpper) ||
+    (normNameKey && m.name && getMasterKey(m.name) === normNameKey) ||
+    (normNameKey && m.nameEn && getMasterKey(m.nameEn) === normNameKey) ||
+    (normNameEnKey && m.nameEn && getMasterKey(m.nameEn) === normNameEnKey)
+  ));
+
+  const candidateIds = new Set([
+    item.inventoryId,
+    item.itemId,
+    item.productId,
+    matchedMaster?.id,
+    matchedMaster?.id ? `inv_${matchedMaster.id}` : ''
+  ].filter(Boolean));
+  const candidateSku = skuUpper || String(matchedMaster?.sku || '').trim().toUpperCase();
+  const matchedMasterNameKey = matchedMaster?.name ? getMasterKey(matchedMaster.name) : '';
+
   const matched = list.find(c => {
     if (!c) return false;
-    if (item.inventoryId && c.id === item.inventoryId) return true;
-    if (item.itemId && (c.itemId === item.itemId || c.id === item.itemId)) return true;
+    if (c.id && candidateIds.has(c.id)) return true;
+    if (c.itemId && candidateIds.has(c.itemId)) return true;
     const cName = String(c.name || '').replace(/[\u3000\s]+/g, ' ').trim();
-    const cSku = String(c.sku || '').trim();
-    if (sku && cSku && cSku === sku) return true;
-    if (normName && cName && cName === normName) return true;
-    if (normName && cSku && normName.startsWith(cSku)) return true;
+    const cNameKey = getMasterKey(cName);
+    const cNameEnKey = c.nameEn ? getMasterKey(c.nameEn) : '';
+    const cSkuUpper = String(c.sku || '').trim().toUpperCase();
+    if (candidateSku && cSkuUpper && cSkuUpper === candidateSku) return true;
+    if (normNameKey && cNameKey && cNameKey === normNameKey) return true;
+    if (matchedMasterNameKey && cNameKey && cNameKey === matchedMasterNameKey) return true;
+    if (normNameKey && cNameEnKey && cNameEnKey === normNameKey) return true;
+    if (normNameEnKey && cNameEnKey && cNameEnKey === normNameEnKey) return true;
+    if (normName && cSkuUpper && normName.toUpperCase().startsWith(cSkuUpper)) return true;
     return false;
   });
   if (matched && Number(matched.unitCost) > 0) {
@@ -1724,9 +1753,11 @@ export function resolveInventoryMasterCostForLine(item, invList = null, lotsList
       if (!li) return false;
       const lId = String(li.itemId || '').trim();
       const lName = String(li.itemName || '').replace(/[\u3000\s]+/g, ' ').trim();
-      if (item.inventoryId && lId === item.inventoryId) return true;
-      if (item.itemId && lId === item.itemId) return true;
-      if (normName && lName && (lName === normName || (sku && lName.startsWith(sku)))) return true;
+      const lNameKey = getMasterKey(lName);
+      if (lId && candidateIds.has(lId)) return true;
+      if (normNameKey && lNameKey && lNameKey === normNameKey) return true;
+      if (matchedMasterNameKey && lNameKey && lNameKey === matchedMasterNameKey) return true;
+      if (candidateSku && lName && lName.toUpperCase().startsWith(candidateSku)) return true;
       return false;
     });
     if (lotItem && Number(lotItem.unitCost || lotItem.landedUnitCost) > 0) {
@@ -3163,9 +3194,17 @@ export function saveItemToMaster(item, isExplicitEdit = true) {
     const cleanName = (item.name || '').trim();
     if (!cleanName) return null;
     const itemKey = getMasterKey(cleanName);
+    const inputNameEnKey = item.nameEn ? getMasterKey(item.nameEn) : '';
+    const inputSkuUpper = String(item.sku || '').trim().toUpperCase();
 
-    // IDまたは正規化品名で既存商品を特定（スペース揺れ等による重複を完全防止）
-    const existingIndex = list.findIndex(i => (item.id && i.id === item.id) || (getMasterKey(i.name) === itemKey));
+    // ID・正規化品名・英語品名(nameEn)・SKUで既存商品を特定（英日混在やスペース揺れによる重複を完全防止）
+    let existingIndex = list.findIndex(i => (item.id && i.id === item.id) || (getMasterKey(i.name) === itemKey));
+    if (existingIndex === -1) {
+      existingIndex = list.findIndex(i => i && (
+        (i.nameEn && (getMasterKey(i.nameEn) === itemKey || (inputNameEnKey && getMasterKey(i.nameEn) === inputNameEnKey))) ||
+        (inputSkuUpper && i.sku && String(i.sku).trim().toUpperCase() === inputSkuUpper)
+      ));
+    }
     const now = new Date().toISOString();
 
     let savedItem = null;
@@ -3174,11 +3213,20 @@ export function saveItemToMaster(item, isExplicitEdit = true) {
       // isExplicitEditがfalse（伝票保存等の自動処理）の場合は商品マスタの固定価格（unitPrice/userPrice）を絶対に変更しない！
       const currentUnitPrice = Number(list[existingIndex].unitPrice) || 0;
       const currentUserPrice = Number(list[existingIndex].userPrice) || 0;
+      // 既存の英語表記(nameEn)と一致する名前で自動/外部更新が来た場合は、国内呼び名(list[existingIndex].name)を維持する
+      const matchedByEnOnly = Boolean(
+        list[existingIndex].nameEn &&
+        getMasterKey(list[existingIndex].nameEn) === itemKey &&
+        getMasterKey(list[existingIndex].name) !== itemKey
+      );
 
       list[existingIndex] = {
         ...list[existingIndex],
         ...item,
-        name: cleanName,
+        name: (matchedByEnOnly && !item.id) ? list[existingIndex].name : cleanName,
+        nameEn: item.nameEn !== undefined ? item.nameEn : (matchedByEnOnly ? cleanName : (list[existingIndex].nameEn || '')),
+        unitEn: item.unitEn !== undefined ? item.unitEn : (list[existingIndex].unitEn || ''),
+        hsCode: item.hsCode !== undefined ? item.hsCode : (list[existingIndex].hsCode || ''),
         category: item.category !== undefined ? item.category : (list[existingIndex].category || ''),
         sku: item.sku !== undefined ? item.sku : (list[existingIndex].sku || ''),
         unitPrice: isExplicitEdit
@@ -3198,6 +3246,9 @@ export function saveItemToMaster(item, isExplicitEdit = true) {
       const newItem = {
         id: item.id || ('prod_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6)),
         name: cleanName,
+        nameEn: item.nameEn || '',
+        unitEn: item.unitEn || '',
+        hsCode: item.hsCode || '',
         category: item.category || '',
         sku: item.sku || '',
         unitPrice: Number(item.unitPrice) || 0,
@@ -7463,6 +7514,15 @@ export function syncInventoryStockFromIssuedDocs(syncToServer = true) {
 
         shippedQtyMap[groupKey] = (shippedQtyMap[groupKey] || 0) + qty;
         shippedQtyMap[norm] = (shippedQtyMap[norm] || 0) + qty;
+        if (it.nameEn) {
+          const enKey = getMasterKey(it.nameEn);
+          if (enKey) shippedQtyMap[`en:${enKey}`] = (shippedQtyMap[`en:${enKey}`] || 0) + qty;
+        }
+        if (norm) shippedQtyMap[`en:${norm}`] = (shippedQtyMap[`en:${norm}`] || 0) + qty;
+        if (it.sku) {
+          const skuKey = String(it.sku).trim().toUpperCase();
+          if (skuKey) shippedQtyMap[`sku:${skuKey}`] = (shippedQtyMap[`sku:${skuKey}`] || 0) + qty;
+        }
         const docItemIds = new Set([it.itemId, it.productId, it.inventoryId].filter(Boolean));
         docItemIds.forEach(idKey => {
           shippedQtyMap[idKey] = (shippedQtyMap[idKey] || 0) + qty;
@@ -7744,16 +7804,26 @@ export function syncInventoryStockFromIssuedDocs(syncToServer = true) {
       }
 
       const isStandardGroup = groupKey !== norm;
+      const itemMasterListForSync = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+      const matchedMasterForSync = itemMasterListForSync.find(m => m && (
+        (item.itemId && m.id === item.itemId) ||
+        (item.id && `inv_${m.id}` === item.id) ||
+        (item.sku && m.sku && String(m.sku).trim().toUpperCase() === String(item.sku).trim().toUpperCase())
+      ));
+      const itemSkuUpper = String(item.sku || matchedMasterForSync?.sku || '').trim().toUpperCase();
+      const itemNameEnKey = getMasterKey(item.nameEn || matchedMasterForSync?.nameEn || '');
       const normWithSku = (item.sku && !String(item.name || '').toUpperCase().includes(String(item.sku).trim().toUpperCase()))
         ? getMasterKey(`${String(item.sku).trim()} ${item.name || ''}`)
         : '';
       const shippedById = Math.max(
         (item.itemId && shippedQtyMap[item.itemId]) || 0,
-        (item.id && shippedQtyMap[item.id]) || 0
+        (item.id && shippedQtyMap[item.id]) || 0,
+        (itemSkuUpper && shippedQtyMap[`sku:${itemSkuUpper}`]) || 0
       );
       const shippedByName = Math.max(
         shippedQtyMap[norm] || 0,
-        (normWithSku && shippedQtyMap[normWithSku]) || 0
+        (normWithSku && shippedQtyMap[normWithSku]) || 0,
+        (itemNameEnKey && shippedQtyMap[`en:${itemNameEnKey}`]) || 0
       );
       const shippedQty = isStandardGroup
         ? (shippedQtyMap[groupKey] || Math.max(shippedById, shippedByName))
@@ -9592,6 +9662,21 @@ export function getInventoryHistoryWithShipments(item) {
   if (!item) return [];
 
   const norm = getMasterKey(normalizeMasterName(item.name || ''));
+  const itemMastersForHist = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+  const matchedProdForHist = itemMastersForHist.find(m => m && (
+    (item.itemId && m.id === item.itemId) ||
+    (item.id && `inv_${m.id}` === item.id) ||
+    (item.sku && m.sku && String(m.sku).trim().toUpperCase() === String(item.sku).trim().toUpperCase()) ||
+    (norm && m.name && getMasterKey(m.name) === norm)
+  ));
+  const histMatchIds = new Set([
+    item.id,
+    item.itemId,
+    matchedProdForHist?.id,
+    matchedProdForHist?.id ? `inv_${matchedProdForHist.id}` : ''
+  ].filter(Boolean));
+  const histSkuUpper = String(item.sku || matchedProdForHist?.sku || '').trim().toUpperCase();
+  const histNameEnKey = getMasterKey(item.nameEn || matchedProdForHist?.nameEn || '');
   const isBundle = item.id === 'inv_1' || item.type === 'bundle' || norm.includes('ベーシックセット');
   const isBatSK = item.id === 'inv_prod_1794209994433_ij47' || norm.includes('dp-bt-sk') || (norm.includes('バッテリー') && norm.includes('sk'));
   const isBatCS = item.id === 'inv_prod_1794209910003_eqxd' || norm.includes('dp-bt-cs') || (norm.includes('バッテリー') && norm.includes('cs'));
@@ -9691,7 +9776,7 @@ export function getInventoryHistoryWithShipments(item) {
           else if (isHicMainItem(itNorm, it.itemId)) itGk = 'grp_hic';
 
           let isLotMatch = false;
-          if (it.itemId && (it.itemId === item.id || it.itemId === item.itemId)) {
+          if (it.itemId && (histMatchIds.has(it.itemId) || it.itemId === item.id || it.itemId === item.itemId)) {
             isLotMatch = true;
           } else if (itGk === groupKey) {
             isLotMatch = true;
@@ -9922,7 +10007,15 @@ export function getInventoryHistoryWithShipments(item) {
         let itemQty = Number(it.quantity) || 0;
         if (itemQty <= 0) return;
 
-        if (it.itemId && (it.itemId === item.id || it.itemId === item.itemId)) {
+        const docLineSkuUpper = String(it.sku || '').trim().toUpperCase();
+        const docLineNameEnKey = it.nameEn ? getMasterKey(it.nameEn) : '';
+        if (
+          (it.itemId && histMatchIds.has(it.itemId)) ||
+          (it.productId && histMatchIds.has(it.productId)) ||
+          (it.inventoryId && histMatchIds.has(it.inventoryId)) ||
+          (histSkuUpper && docLineSkuUpper && docLineSkuUpper === histSkuUpper) ||
+          (histNameEnKey && (itNorm === histNameEnKey || docLineNameEnKey === histNameEnKey))
+        ) {
           isMatch = true;
         } else if (itGk === groupKey) {
           isMatch = true;
