@@ -23694,7 +23694,24 @@ function renderBalanceSheet(periodFilter = currentAccGlobalPeriod) {
   if (curAstBody) {
     let html = '';
     bs.assets.current.forEach(item => {
-      html += `<tr><td style="padding: 4px 6px; color: #334155;">${escapeHtml(item.name)}</td><td style="padding: 4px 6px; text-align: right; font-family: monospace; font-weight: 600;">${formatCurrency(item.balance)}</td></tr>`;
+      const isInvAsset = (item.code === '131' || String(item.name || '').includes('商品・棚卸資産'));
+      if (isInvAsset) {
+        html += `
+          <tr class="bs-inv-asset-row" data-bs-account="131" role="button" tabindex="0"
+            title="クリックして棚卸資産の商品別内訳・131帳簿明細を表示"
+            style="cursor: pointer; background: #f8fafc; transition: background 0.15s;">
+            <td style="padding: 6px 6px; color: #1e293b; font-weight: 700;">
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span>${escapeHtml(item.name)}</span>
+                <span style="font-size: 0.68rem; font-weight: 700; padding: 1px 7px; border-radius: 9999px; background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe;">🔍 内訳を見る</span>
+              </div>
+            </td>
+            <td style="padding: 6px 6px; text-align: right; font-family: monospace; font-weight: 700; color: #3730a3;">${formatCurrency(item.balance)}</td>
+          </tr>
+        `;
+      } else {
+        html += `<tr><td style="padding: 4px 6px; color: #334155;">${escapeHtml(item.name)}</td><td style="padding: 4px 6px; text-align: right; font-family: monospace; font-weight: 600;">${formatCurrency(item.balance)}</td></tr>`;
+      }
     });
     curAstBody.innerHTML = html || '<tr><td colspan="2" style="color:#94a3b8; text-align:center;">該当なし</td></tr>';
   }
@@ -23787,6 +23804,11 @@ function renderBalanceSheet(periodFilter = currentAccGlobalPeriod) {
       badge.style.borderColor = '#fca5a5';
       badge.innerHTML = `<span>⚠️ 貸借差額あり (${formatCurrency(bs.diff)}円)</span>`;
     }
+  }
+
+  // B/S 直下の棚卸資産内訳セクションを同時更新
+  if (typeof renderBsInventoryBreakdownSection === 'function') {
+    renderBsInventoryBreakdownSection(periodFilter, bs);
   }
 }
 
@@ -25989,6 +26011,12 @@ function renderAccInventoryIntegrationPanel(periodFilter = currentAccGlobalPerio
       statusText.textContent = '※「在庫評価額をB/S・P/Lに反映」ボタンを押すと、差額調整仕訳（棚卸仕訳）が自動生成されます。';
     }
   }
+
+  // インライン内訳エリアが表示状態なら内容を最新化
+  const inlineBox = document.getElementById('accInvInlineBreakdownBox');
+  if (inlineBox && inlineBox.style.display !== 'none' && typeof renderAccInvInlineBreakdown === 'function') {
+    renderAccInvInlineBreakdown(periodFilter);
+  }
 }
 
 window.renderAccInventoryIntegrationPanel = renderAccInventoryIntegrationPanel;
@@ -26120,6 +26148,529 @@ function syncInventoryToAccounting() {
 }
 
 window.syncInventoryToAccounting = syncInventoryToAccounting;
+
+// ==========================================================================
+// 9.5 棚卸資産（131 商品・棚卸資産）内訳・帳簿突合コントローラー
+// ==========================================================================
+const invBreakdownUiState = {
+  tab: 'items', // 'items' | 'ledger'
+  stockFilter: 'positive', // 'positive' | 'all' | 'zero_or_neg'
+  searchQuery: '',
+  periodFilter: null
+};
+
+/**
+ * 在庫マスタの品目別評価額と131帳簿明細を一元集計して返す
+ */
+function buildInventoryAssetBreakdownData(periodFilter = currentAccGlobalPeriod) {
+  const invList = typeof getInventoryList === 'function' ? getInventoryList() : [];
+  const itemMasters = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+  const invoices = typeof getHistoryList === 'function' ? getHistoryList() : [];
+  const expenses = typeof getExpenseList === 'function' ? getExpenseList() : [];
+  const fiscalSettings = typeof getFiscalSettings === 'function' ? getFiscalSettings() : {};
+  const accountMaster = typeof getAccountMasterList === 'function' ? getAccountMasterList() : [];
+  const manualJournals = typeof getManualJournals === 'function' ? getManualJournals() : [];
+
+  const masterById = new Map();
+  itemMasters.forEach(m => {
+    if (m && m.id) masterById.set(m.id, m);
+  });
+
+  let positiveTotal = 0;
+  let totalPositiveQty = 0;
+  let positiveItemsCount = 0;
+  let negativeCount = 0;
+  let zeroCostPositiveCount = 0;
+
+  const rows = invList.map(inv => {
+    const qty = Number(inv.currentStock) || 0;
+    const unitCost = Number(inv.unitCost) || 0;
+    const valuation = qty > 0 ? qty * unitCost : 0;
+    const linkedMaster = (inv.itemId && masterById.get(inv.itemId)) || null;
+    const nameEn = String(inv.nameEn || (linkedMaster && linkedMaster.nameEn) || '').trim();
+    const sku = String(inv.sku || (linkedMaster && linkedMaster.sku) || '').trim();
+
+    if (qty > 0) {
+      positiveTotal += valuation;
+      totalPositiveQty += qty;
+      positiveItemsCount++;
+      if (unitCost <= 0) zeroCostPositiveCount++;
+    } else if (qty < 0) {
+      negativeCount++;
+    }
+
+    return {
+      id: inv.id || '',
+      itemId: inv.itemId || '',
+      name: inv.name || '名称未設定',
+      nameEn,
+      sku,
+      type: inv.type || 'single',
+      unit: inv.unit || '個',
+      location: inv.location || '本社倉庫',
+      lastInDate: inv.lastInDate || '',
+      qty,
+      unitCost,
+      valuation,
+      rawValuation: qty * unitCost
+    };
+  });
+
+  rows.sort((a, b) => {
+    if (b.valuation !== a.valuation) return b.valuation - a.valuation;
+    if (b.qty !== a.qty) return b.qty - a.qty;
+    return String(a.name).localeCompare(String(b.name), 'ja');
+  });
+
+  rows.forEach(r => {
+    r.ratio = positiveTotal > 0 && r.valuation > 0 ? (r.valuation / positiveTotal) * 100 : 0;
+  });
+
+  const gl131 = (typeof calculateGeneralLedger === 'function')
+    ? calculateGeneralLedger('131', invoices, expenses, fiscalSettings, accountMaster, manualJournals, periodFilter)
+    : { openingBalance: 0, entries: [], closingBalance: 0, totalDebit: 0, totalCredit: 0 };
+
+  const result = {
+    rows,
+    totalCount: rows.length,
+    positiveItemsCount,
+    totalPositiveQty,
+    positiveTotal,
+    negativeCount,
+    zeroCostPositiveCount,
+    gl131,
+    bookBalance: Number(gl131.closingBalance) || 0,
+    diffFromBook: positiveTotal - (Number(gl131.closingBalance) || 0)
+  };
+
+  console.log('【棚卸資産内訳】集計完了', {
+    positiveItemsCount,
+    positiveTotal,
+    bookBalance: result.bookBalance,
+    diffFromBook: result.diffFromBook
+  });
+
+  return result;
+}
+
+/**
+ * 商品別棚卸資産内訳テーブルHTMLの共通生成ヘルパー
+ */
+function buildInventoryBreakdownTableHtml(rows, totalValuation, { compact = false, emptyMessage = '該当する棚卸資産はありません' } = {}) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return `<div style="padding: 20px; text-align: center; color: #94a3b8; font-size: 0.82rem;">${escapeHtml(emptyMessage)}</div>`;
+  }
+
+  let totalQty = 0;
+  let sumVal = 0;
+  const pad = compact ? '6px 8px' : '8px 10px';
+
+  const bodyHtml = rows.map(r => {
+    totalQty += r.qty;
+    sumVal += r.valuation;
+    const isNeg = r.qty < 0;
+    const isZero = r.qty === 0;
+    const isUnpriced = r.qty > 0 && r.unitCost <= 0;
+    const rowBg = isNeg ? '#fff1f2' : (isZero ? '#f8fafc' : '#ffffff');
+    const qtyColor = isNeg ? '#be123c' : (isZero ? '#94a3b8' : '#0f172a');
+    const ratioStr = totalValuation > 0 && r.valuation > 0 ? `${((r.valuation / totalValuation) * 100).toFixed(1)}%` : '-';
+
+    return `
+      <tr style="border-bottom: 1px solid #e2e8f0; background: ${rowBg};">
+        <td style="padding: ${pad}; color: #0f172a;">
+          <div style="font-weight: 700; font-size: 0.8rem;">
+            ${escapeHtml(r.name)}
+            ${r.type === 'bundle' ? '<span style="font-size: 0.65rem; background: #ede9fe; color: #6d28d9; padding: 1px 5px; border-radius: 4px; margin-left: 4px;">セット</span>' : ''}
+            ${isNeg ? '<span style="font-size: 0.65rem; background: #ffe4e6; color: #be123c; padding: 1px 5px; border-radius: 4px; margin-left: 4px;">⚠️ マイナス在庫</span>' : ''}
+            ${isUnpriced ? '<span style="font-size: 0.65rem; background: #fef3c7; color: #b45309; padding: 1px 5px; border-radius: 4px; margin-left: 4px;">⚠️ 原価未設定</span>' : ''}
+          </div>
+          ${r.nameEn ? `<div style="font-size: 0.7rem; color: #0369a1; margin-top: 1px;">🌐 ${escapeHtml(r.nameEn)}</div>` : ''}
+        </td>
+        <td style="padding: ${pad}; font-size: 0.74rem; color: #64748b;">
+          ${r.sku ? `<div style="font-family: monospace; color: #334155;">${escapeHtml(r.sku)}</div>` : ''}
+          <div>${escapeHtml(r.location || '-')}</div>
+        </td>
+        <td style="padding: ${pad}; text-align: right; font-family: monospace; font-weight: 700; color: ${qtyColor}; white-space: nowrap;">
+          ${r.qty.toLocaleString()} <span style="font-size: 0.7rem; font-weight: 500; color: #64748b;">${escapeHtml(r.unit)}</span>
+        </td>
+        <td style="padding: ${pad}; text-align: right; font-family: monospace; color: #334155; white-space: nowrap;">
+          ${formatCurrency(r.unitCost)}
+        </td>
+        <td style="padding: ${pad}; text-align: right; font-family: monospace; font-weight: 800; color: ${r.valuation > 0 ? '#1e3a8a' : '#94a3b8'}; white-space: nowrap;">
+          ${formatCurrency(r.valuation)}
+        </td>
+        <td style="padding: ${pad}; text-align: right; font-family: monospace; font-size: 0.75rem; color: #475569; white-space: nowrap;">
+          ${ratioStr}
+        </td>
+        <td style="padding: ${pad}; text-align: center; font-family: monospace; font-size: 0.74rem; color: #64748b; white-space: nowrap;">
+          ${escapeHtml(r.lastInDate || '-')}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  return `
+    <table class="acc-table" style="width: 100%; border-collapse: collapse; font-size: 0.79rem;">
+      <thead>
+        <tr style="background: #f1f5f9; color: #475569; border-bottom: 1.5px solid #cbd5e1; text-align: left; position: sticky; top: 0; z-index: 1;">
+          <th style="padding: ${pad};">品目名 / 輸出表記</th>
+          <th style="padding: ${pad}; width: 130px;">SKU / 保管場所</th>
+          <th style="padding: ${pad}; text-align: right; width: 95px;">現在庫数</th>
+          <th style="padding: ${pad}; text-align: right; width: 115px;">仕入単価</th>
+          <th style="padding: ${pad}; text-align: right; width: 125px;">棚卸評価額</th>
+          <th style="padding: ${pad}; text-align: right; width: 70px;">構成比</th>
+          <th style="padding: ${pad}; text-align: center; width: 95px;">最終入荷日</th>
+        </tr>
+      </thead>
+      <tbody>${bodyHtml}</tbody>
+      <tfoot>
+        <tr style="background: #eef2ff; border-top: 2px solid #6366f1; font-weight: 800; color: #1e293b;">
+          <td style="padding: ${pad};" colspan="2">表示対象 合計 (${rows.length}品目)</td>
+          <td style="padding: ${pad}; text-align: right; font-family: monospace;">${totalQty.toLocaleString()}</td>
+          <td style="padding: ${pad}; text-align: right; color: #64748b;">-</td>
+          <td style="padding: ${pad}; text-align: right; font-family: monospace; color: #3730a3;">${formatCurrency(sumVal)}</td>
+          <td style="padding: ${pad}; text-align: right; font-family: monospace;">${totalValuation > 0 ? ((sumVal / totalValuation) * 100).toFixed(1) + '%' : '-'}</td>
+          <td style="padding: ${pad};"></td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+}
+
+/**
+ * B/S 画面直下の「棚卸資産（131）評価内訳」セクションを描画
+ */
+function renderBsInventoryBreakdownSection(periodFilter = currentAccGlobalPeriod, bsData = null) {
+  const container = document.getElementById('bsInventoryBreakdownSection');
+  if (!container) return;
+
+  const data = buildInventoryAssetBreakdownData(periodFilter);
+  const positiveRows = data.rows.filter(r => r.qty > 0);
+  const periodLabel = getPeriodLabelText(periodFilter);
+  const diffSign = data.diffFromBook > 0 ? '+' : (data.diffFromBook < 0 ? '-' : '');
+  const diffColor = data.diffFromBook === 0 ? '#047857' : '#b45309';
+
+  container.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; border-bottom: 2px solid #6366f1; padding-bottom: 8px;">
+      <div>
+        <h3 style="margin: 0; font-size: 0.95rem; font-weight: 800; color: #1e293b; display: flex; align-items: center; gap: 6px;">
+          <span>📦</span>
+          <span>棚卸資産（131 商品・棚卸資産）の評価内訳</span>
+          <span style="font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 9999px; background: #e0e7ff; color: #3730a3;">在庫あり ${data.positiveItemsCount}品目 / 全${data.totalCount}品目</span>
+        </h3>
+        <p style="margin: 2px 0 0 0; font-size: 0.74rem; color: #64748b;">
+          対象期間（${escapeHtml(periodLabel)}）のB/S帳簿残高と、現在の在庫マスタ評価額（現在庫 × 確定仕入単価）の内訳です。
+        </p>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-xs" id="btnOpenInvLedgerFromBs"
+          style="padding: 5px 10px; font-size: 0.75rem; font-weight: 700;">
+          📒 131帳簿明細を見る
+        </button>
+        <button type="button" class="btn btn-primary btn-xs" id="btnOpenInvBreakdownFromBs"
+          style="padding: 5px 12px; font-size: 0.75rem; font-weight: 700; background: #4f46e5; border-color: #4f46e5; color: #fff;">
+          🔍 全品目表示・詳細
+        </button>
+        <button type="button" class="btn btn-secondary btn-xs" id="btnExportBsInvBreakdownCSV"
+          style="padding: 5px 10px; font-size: 0.75rem; font-weight: 700; background: #ecfdf5; border-color: #86efac; color: #047857;">
+          📥 CSV出力
+        </button>
+      </div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 12px;">
+      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #475569;">B/S 帳簿残高（131 商品・棚卸資産）</div>
+        <div style="font-size: 1.15rem; font-weight: 800; font-family: monospace; color: #0f172a; margin-top: 2px;">${formatCurrency(data.bookBalance)}</div>
+        <div style="font-size: 0.69rem; color: #64748b; margin-top: 2px;">
+          期首 ${formatCurrency(data.gl131.openingBalance)} + 仕入増 ${formatCurrency(data.gl131.totalDebit)} − 原価払出 ${formatCurrency(data.gl131.totalCredit)}
+        </div>
+      </div>
+      <div style="background: #eef2ff; border: 1.5px solid #a5b4fc; border-radius: 8px; padding: 10px 12px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #3730a3;">現在の理論在庫評価額（現物内訳合計）</div>
+        <div style="font-size: 1.15rem; font-weight: 900; font-family: monospace; color: #3730a3; margin-top: 2px;">${formatCurrency(data.positiveTotal)}</div>
+        <div style="font-size: 0.69rem; color: #4338ca; margin-top: 2px;">
+          保有 ${data.positiveItemsCount}品目 / 総在庫 ${data.totalPositiveQty.toLocaleString()}点
+        </div>
+      </div>
+      <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #475569;">現物評価額 − 帳簿残高（差額）</div>
+        <div style="font-size: 1.15rem; font-weight: 800; font-family: monospace; color: ${diffColor}; margin-top: 2px;">
+          ${data.diffFromBook === 0 ? '±¥0（一致）' : `${diffSign}${formatCurrency(Math.abs(data.diffFromBook))}`}
+        </div>
+        <div style="font-size: 0.69rem; color: #64748b; margin-top: 2px;">
+          ${data.diffFromBook === 0 ? '帳簿残高と現物理論在庫が一致しています' : '運賃按分単価差や期間フィルタによる差異（131帳簿明細で確認可）'}
+        </div>
+      </div>
+    </div>
+
+    <div style="overflow-x: auto; max-height: 360px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 8px;">
+      ${buildInventoryBreakdownTableHtml(positiveRows, data.positiveTotal, {
+        compact: true,
+        emptyMessage: '現在庫が1以上の品目はありません（全品目を見る場合は右上の「全品目表示・詳細」を押してください）'
+      })}
+    </div>
+  `;
+}
+
+/**
+ * P/L パネル内のインライン棚卸資産内訳を描画
+ */
+function renderAccInvInlineBreakdown(periodFilter = currentAccGlobalPeriod) {
+  const inlineBox = document.getElementById('accInvInlineBreakdownBox');
+  if (!inlineBox) return;
+  const data = buildInventoryAssetBreakdownData(periodFilter);
+  const positiveRows = data.rows.filter(r => r.qty > 0);
+  inlineBox.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+      <span style="font-size: 0.78rem; font-weight: 800; color: #1e293b;">
+        📦 商品別 理論在庫評価額の内訳（在庫あり ${data.positiveItemsCount}品目 / 合計 ${formatCurrency(data.positiveTotal)}）
+      </span>
+      <span style="font-size: 0.72rem; color: #64748b;">
+        B/S 131帳簿残高: <strong>${formatCurrency(data.bookBalance)}</strong>
+      </span>
+    </div>
+    <div style="overflow-x: auto; max-height: 300px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 6px;">
+      ${buildInventoryBreakdownTableHtml(positiveRows, data.positiveTotal, { compact: true })}
+    </div>
+  `;
+}
+
+/**
+ * 棚卸資産内訳モーダルの中身を描画
+ */
+function renderInventoryAssetBreakdownModalContent() {
+  const periodFilter = invBreakdownUiState.periodFilter || currentAccGlobalPeriod;
+  const data = buildInventoryAssetBreakdownData(periodFilter);
+
+  const periodBadge = document.getElementById('invBreakdownModalPeriod');
+  if (periodBadge) {
+    periodBadge.textContent = `対象期間: ${getPeriodLabelText(periodFilter)} ｜ 在庫品目: ${data.positiveItemsCount}品目保有（全${data.totalCount}品目）`;
+  }
+
+  const summaryEl = document.getElementById('invBreakdownSummaryCards');
+  if (summaryEl) {
+    const diffSign = data.diffFromBook > 0 ? '+' : (data.diffFromBook < 0 ? '-' : '');
+    const diffColor = data.diffFromBook === 0 ? '#047857' : '#b45309';
+    summaryEl.innerHTML = `
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;">
+        <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;">
+          <div style="font-size: 0.72rem; font-weight: 700; color: #475569;">📒 B/S 帳簿残高（131 商品・棚卸資産）</div>
+          <div style="font-size: 1.2rem; font-weight: 800; font-family: monospace; color: #0f172a;">${formatCurrency(data.bookBalance)}</div>
+          <div style="font-size: 0.69rem; color: #64748b;">期首 ${formatCurrency(data.gl131.openingBalance)} + 借方 ${formatCurrency(data.gl131.totalDebit)} − 貸方 ${formatCurrency(data.gl131.totalCredit)}</div>
+        </div>
+        <div style="background: #eef2ff; border: 1.5px solid #818cf8; border-radius: 8px; padding: 10px 12px;">
+          <div style="font-size: 0.72rem; font-weight: 700; color: #3730a3;">📦 現在の理論在庫評価額（現物合計）</div>
+          <div style="font-size: 1.2rem; font-weight: 900; font-family: monospace; color: #3730a3;">${formatCurrency(data.positiveTotal)}</div>
+          <div style="font-size: 0.69rem; color: #4338ca;">在庫あり ${data.positiveItemsCount}品目 / 合計 ${data.totalPositiveQty.toLocaleString()}点</div>
+        </div>
+        <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;">
+          <div style="font-size: 0.72rem; font-weight: 700; color: #475569;">⚖️ 現物評価額 − B/S帳簿残高</div>
+          <div style="font-size: 1.2rem; font-weight: 800; font-family: monospace; color: ${diffColor};">
+            ${data.diffFromBook === 0 ? '±¥0（一致）' : `${diffSign}${formatCurrency(Math.abs(data.diffFromBook))}`}
+          </div>
+          <div style="font-size: 0.69rem; color: #64748b;">
+            ${data.zeroCostPositiveCount > 0 ? `⚠️ 単価0円在庫が${data.zeroCostPositiveCount}品目あります` : 'ロット按分運賃等の別科目計上差や期間差を表示'}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  document.querySelectorAll('.inv-breakdown-tab-btn').forEach(btn => {
+    const active = btn.getAttribute('data-inv-bd-tab') === invBreakdownUiState.tab;
+    btn.classList.toggle('active', active);
+    btn.style.background = active ? '#4f46e5' : '#f1f5f9';
+    btn.style.color = active ? '#ffffff' : '#334155';
+    btn.style.borderColor = active ? '#4f46e5' : '#cbd5e1';
+  });
+
+  const controlsEl = document.getElementById('invBreakdownItemsControls');
+  if (controlsEl) {
+    controlsEl.style.display = invBreakdownUiState.tab === 'items' ? 'flex' : 'none';
+  }
+
+  const scrollEl = document.getElementById('invBreakdownTableScroll');
+  if (!scrollEl) return;
+
+  if (invBreakdownUiState.tab === 'items') {
+    const q = String(invBreakdownUiState.searchQuery || '').trim().toLowerCase();
+    const filter = invBreakdownUiState.stockFilter || 'positive';
+    const filtered = data.rows.filter(r => {
+      if (filter === 'positive' && r.qty <= 0) return false;
+      if (filter === 'zero_or_neg' && r.qty > 0) return false;
+      if (q) {
+        const hay = `${r.name} ${r.nameEn} ${r.sku} ${r.location}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    scrollEl.innerHTML = buildInventoryBreakdownTableHtml(filtered, data.positiveTotal, { compact: false });
+  } else {
+    const entries = Array.isArray(data.gl131.entries) ? data.gl131.entries : [];
+    const openingRow = `
+      <tr style="background: #f8fafc; font-weight: 700; color: #475569; border-bottom: 1px solid #cbd5e1;">
+        <td style="padding: 8px 10px;">-</td>
+        <td style="padding: 8px 10px;">期首繰越残高</td>
+        <td style="padding: 8px 10px;">-</td>
+        <td style="padding: 8px 10px; text-align: right; font-family: monospace;">-</td>
+        <td style="padding: 8px 10px; text-align: right; font-family: monospace;">-</td>
+        <td style="padding: 8px 10px; text-align: right; font-family: monospace; color: #0f172a;">${formatCurrency(data.gl131.openingBalance)}</td>
+      </tr>
+    `;
+    const rowsHtml = entries.map(ent => `
+      <tr style="border-bottom: 1px solid #e2e8f0;">
+        <td style="padding: 7px 10px; font-family: monospace; font-size: 0.76rem; color: #475569; white-space: nowrap;">${escapeHtml(ent.date || '')}</td>
+        <td style="padding: 7px 10px; font-size: 0.77rem; color: #1e293b;">${escapeHtml(ent.description || '')}</td>
+        <td style="padding: 7px 10px; font-size: 0.75rem; color: #475569;">${escapeHtml(ent.counterpart || '')}</td>
+        <td style="padding: 7px 10px; text-align: right; font-family: monospace; font-weight: 700; color: #1d4ed8; white-space: nowrap;">${ent.debit > 0 ? formatCurrency(ent.debit) : '-'}</td>
+        <td style="padding: 7px 10px; text-align: right; font-family: monospace; font-weight: 700; color: #b91c1c; white-space: nowrap;">${ent.credit > 0 ? formatCurrency(ent.credit) : '-'}</td>
+        <td style="padding: 7px 10px; text-align: right; font-family: monospace; font-weight: 700; color: #0f172a; white-space: nowrap;">${formatCurrency(ent.balance)}</td>
+      </tr>
+    `).join('');
+    scrollEl.innerHTML = `
+      <table class="acc-table" style="width: 100%; border-collapse: collapse; font-size: 0.79rem;">
+        <thead>
+          <tr style="background: #f1f5f9; color: #475569; border-bottom: 1.5px solid #cbd5e1; text-align: left; position: sticky; top: 0; z-index: 1;">
+            <th style="padding: 8px 10px; width: 95px;">取引日</th>
+            <th style="padding: 8px 10px;">摘要（ロット入庫 / 売上原価振替 / 棚卸調整）</th>
+            <th style="padding: 8px 10px; width: 170px;">相手科目</th>
+            <th style="padding: 8px 10px; text-align: right; width: 115px;">増加・仕入(借方)</th>
+            <th style="padding: 8px 10px; text-align: right; width: 115px;">払出・原価(貸方)</th>
+            <th style="padding: 8px 10px; text-align: right; width: 120px;">帳簿残高</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${openingRow}
+          ${rowsHtml || '<tr><td colspan="6" style="padding: 18px; text-align: center; color: #94a3b8;">選択期間内の 131 仕訳明細はありません</td></tr>'}
+        </tbody>
+        <tfoot>
+          <tr style="background: #eef2ff; border-top: 2px solid #6366f1; font-weight: 800; color: #1e293b;">
+            <td style="padding: 8px 10px;" colspan="3">期間合計（明細 ${entries.length}件）</td>
+            <td style="padding: 8px 10px; text-align: right; font-family: monospace; color: #1d4ed8;">${formatCurrency(data.gl131.totalDebit)}</td>
+            <td style="padding: 8px 10px; text-align: right; font-family: monospace; color: #b91c1c;">${formatCurrency(data.gl131.totalCredit)}</td>
+            <td style="padding: 8px 10px; text-align: right; font-family: monospace; color: #3730a3;">${formatCurrency(data.bookBalance)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    `;
+  }
+}
+
+function openInventoryAssetBreakdownModal(defaultTab = 'items') {
+  const modal = document.getElementById('inventoryAssetBreakdownModal');
+  if (!modal) return;
+  invBreakdownUiState.tab = defaultTab === 'ledger' ? 'ledger' : 'items';
+  invBreakdownUiState.periodFilter = currentAccGlobalPeriod;
+  const filterSel = document.getElementById('invBreakdownStockFilter');
+  const searchInp = document.getElementById('invBreakdownSearchInput');
+  if (filterSel) invBreakdownUiState.stockFilter = filterSel.value || 'positive';
+  if (searchInp) invBreakdownUiState.searchQuery = searchInp.value || '';
+  renderInventoryAssetBreakdownModalContent();
+  modal.style.display = 'flex';
+  modal.classList.add('active');
+  console.log('【棚卸資産内訳モーダル】表示開始', { tab: invBreakdownUiState.tab });
+}
+
+function closeInventoryAssetBreakdownModal() {
+  const modal = document.getElementById('inventoryAssetBreakdownModal');
+  if (modal) {
+    modal.style.display = 'none';
+    modal.classList.remove('active');
+  }
+}
+
+function exportInventoryAssetBreakdownCSV() {
+  const data = buildInventoryAssetBreakdownData(currentAccGlobalPeriod);
+  const headers = ['品目名', '英語表記', 'SKU', '保管場所', '現在庫数', '単位', '確定仕入単価(円)', '棚卸評価額(円)', '構成比(%)', '最終入荷日'];
+  const lines = [headers.join(',')];
+  data.rows.forEach(r => {
+    lines.push([
+      `"${String(r.name).replace(/"/g, '""')}"`,
+      `"${String(r.nameEn).replace(/"/g, '""')}"`,
+      `"${String(r.sku).replace(/"/g, '""')}"`,
+      `"${String(r.location).replace(/"/g, '""')}"`,
+      r.qty,
+      `"${String(r.unit).replace(/"/g, '""')}"`,
+      r.unitCost,
+      r.valuation,
+      r.ratio.toFixed(2),
+      `"${String(r.lastInDate || '').replace(/"/g, '""')}"`
+    ].join(','));
+  });
+  lines.push(`"【合計（在庫あり${data.positiveItemsCount}品目）】","","","",${data.totalPositiveQty},"","",${data.positiveTotal},"100.00",""`);
+  const csv = '\uFEFF' + lines.join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `棚卸資産内訳_${new Date().toISOString().split('T')[0]}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast('棚卸資産の内訳CSVをダウンロードしました', 'success');
+}
+
+// 棚卸資産内訳モーダル・ボタン類のイベント委譲バインド
+document.addEventListener('click', (e) => {
+  if (e.target.closest('.bs-inv-asset-row') || e.target.closest('#btnOpenInvBreakdownFromBs') || e.target.closest('#btnOpenInvBreakdownFromPl')) {
+    openInventoryAssetBreakdownModal('items');
+    return;
+  }
+  if (e.target.closest('#btnOpenInvLedgerFromBs')) {
+    openInventoryAssetBreakdownModal('ledger');
+    return;
+  }
+  if (e.target.closest('#btnToggleAccInvBreakdown')) {
+    const inlineBox = document.getElementById('accInvInlineBreakdownBox');
+    const btn = document.getElementById('btnToggleAccInvBreakdown');
+    if (inlineBox) {
+      const willOpen = inlineBox.style.display === 'none' || !inlineBox.style.display;
+      if (willOpen) {
+        renderAccInvInlineBreakdown(currentAccGlobalPeriod);
+        inlineBox.style.display = 'block';
+        if (btn) btn.textContent = '🔼 内訳を閉じる';
+      } else {
+        inlineBox.style.display = 'none';
+        if (btn) btn.textContent = '📦 棚卸資産の内訳を表示';
+      }
+    }
+    return;
+  }
+  const tabBtn = e.target.closest('.inv-breakdown-tab-btn');
+  if (tabBtn) {
+    invBreakdownUiState.tab = tabBtn.getAttribute('data-inv-bd-tab') || 'items';
+    renderInventoryAssetBreakdownModalContent();
+    return;
+  }
+  if (e.target.closest('#btnExportInvBreakdownCSV') || e.target.closest('#btnExportBsInvBreakdownCSV')) {
+    exportInventoryAssetBreakdownCSV();
+    return;
+  }
+  if (e.target.closest('#btnCloseInvBreakdownModal') || e.target.closest('#btnCloseInvBreakdownModalFooter') || e.target.id === 'inventoryAssetBreakdownModal') {
+    closeInventoryAssetBreakdownModal();
+  }
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target && e.target.id === 'invBreakdownStockFilter') {
+    invBreakdownUiState.stockFilter = e.target.value || 'positive';
+    renderInventoryAssetBreakdownModalContent();
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'invBreakdownSearchInput') {
+    invBreakdownUiState.searchQuery = e.target.value || '';
+    renderInventoryAssetBreakdownModalContent();
+  }
+});
+
+window.openInventoryAssetBreakdownModal = openInventoryAssetBreakdownModal;
+window.closeInventoryAssetBreakdownModal = closeInventoryAssetBreakdownModal;
+window.renderBsInventoryBreakdownSection = renderBsInventoryBreakdownSection;
+window.buildInventoryAssetBreakdownData = buildInventoryAssetBreakdownData;
 
 
 // ==========================================================================

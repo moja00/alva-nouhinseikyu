@@ -23,7 +23,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
 
-  <link rel="stylesheet" href="css/style.css?v=20261208_retro_cogs_sync">
+  <link rel="stylesheet" href="css/style.css?v=20261208_inv_asset_breakdown">
   <link rel="stylesheet" href="css/print.css?v=20261118_print_pagebreak_fix" media="print">
   <!-- ブラウザ内AI文字認識（OCR）エンジン -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
@@ -343,7 +343,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.08-retro-cogs-sync</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.08-inv-asset-breakdown</span>
         </div>
       </div>
 
@@ -4950,7 +4950,15 @@
                   ※「在庫評価額をB/S・P/Lに反映」ボタンを押すと、差額調整仕訳（棚卸仕訳）が自動生成されます。
                 </span>
               </div>
-              <div style="display: flex; align-items: center; gap: 8px;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-xs" id="btnToggleAccInvBreakdown"
+                  style="padding: 5px 12px; font-size: 0.75rem; font-weight: 700; background: #eef2ff; border-color: #c7d2fe; color: #3730a3;">
+                  📦 棚卸資産の内訳を表示
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs" id="btnOpenInvBreakdownFromPl"
+                  style="padding: 5px 12px; font-size: 0.75rem; font-weight: 700; background: #ffffff; border-color: #cbd5e1; color: #1e293b;">
+                  🔍 詳細モーダル・CSV
+                </button>
                 <button type="button" class="btn btn-secondary btn-xs" id="btnRefreshInventoryTheory"
                   onclick="window.refreshInventoryTheoryValue && window.refreshInventoryTheoryValue()"
                   style="padding: 5px 12px; font-size: 0.75rem;">
@@ -4962,6 +4970,12 @@
                   ⚡ 在庫評価額をB/S・P/Lに反映
                 </button>
               </div>
+            </div>
+
+            <!-- 折りたたみ式：P/Lパネル内 棚卸資産インライン内訳テーブル -->
+            <div id="accInvInlineBreakdownBox"
+              style="display: none; margin-top: 12px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px;">
+              <!-- JSで商品別棚卸資産内訳を描画 -->
             </div>
           </div>
         </div>
@@ -5246,6 +5260,12 @@
                 <span id="bsTotalLiabilitiesAndEquity" style="font-family: monospace; font-size: 1.1rem;">¥0</span>
               </div>
             </div>
+          </div>
+
+          <!-- 📦 貸借対照表直下：棚卸資産（131 商品・棚卸資産）評価内訳セクション -->
+          <div id="bsInventoryBreakdownSection"
+            style="margin-top: 18px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 16px;">
+            <!-- JSでB/S 131残高サマリーと商品別棚卸資産内訳を動的描画 -->
           </div>
         </div>
 
@@ -5975,7 +5995,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.08-retro-cogs-sync</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.08-inv-asset-breakdown</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -8661,11 +8681,90 @@
     </div>
   </div>
 
+  <!-- 📦 棚卸資産（131 商品・棚卸資産）詳細内訳 ＆ 帳簿突合モーダル -->
+  <div class="modal-overlay" id="inventoryAssetBreakdownModal"
+    style="display: none; opacity: 1 !important; pointer-events: auto !important; position: fixed; inset: 0; z-index: 90500; background: rgba(15, 23, 42, 0.72); align-items: center; justify-content: center; padding: 14px; box-sizing: border-box;">
+    <div class="modal-card"
+      style="max-width: 1180px; width: 96vw; height: 90vh; max-height: 90vh; display: flex; flex-direction: column; transform: none !important; opacity: 1 !important;">
+      <div class="modal-header"
+        style="background: linear-gradient(135deg, #1e293b, #0f172a); color: #ffffff; border-bottom: 1.5px solid #334155; padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+          <span style="font-size: 1.3rem;">📦</span>
+          <div style="min-width: 0;">
+            <h3 class="modal-title" style="margin: 0; color: #ffffff; font-size: 1.05rem;">
+              棚卸資産（131 商品・棚卸資産）内訳・帳簿突合
+            </h3>
+            <div id="invBreakdownModalPeriod" style="font-size: 0.75rem; color: #cbd5e1; margin-top: 2px;">
+              対象期間: -
+            </div>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnExportInvBreakdownCSV"
+            style="background: #10b981; border: none; color: #ffffff; font-weight: 700; font-size: 0.78rem; padding: 6px 12px;">
+            📥 棚卸資産内訳CSVダウンロード
+          </button>
+          <button type="button" class="btn-icon-danger" id="btnCloseInvBreakdownModal"
+            style="font-size: 1.15rem; background: rgba(255,255,255,0.15); color: #ffffff;" title="閉じる">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-body"
+        style="padding: 14px 18px; overflow: hidden; flex: 1; background: #ffffff; display: flex; flex-direction: column; gap: 12px; min-height: 0;">
+        <!-- サマリーカード -->
+        <div id="invBreakdownSummaryCards" style="flex-shrink: 0;">
+          <!-- JSで動的描画 -->
+        </div>
+
+        <!-- タブ ＆ フィルタ -->
+        <div
+          style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0;">
+          <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+            <button type="button" class="btn btn-sm inv-breakdown-tab-btn active" data-inv-bd-tab="items"
+              style="font-weight: 700;">
+              📦 商品別 在庫評価内訳
+            </button>
+            <button type="button" class="btn btn-sm inv-breakdown-tab-btn" data-inv-bd-tab="ledger"
+              style="font-weight: 700;">
+              📒 131 商品・棚卸資産 帳簿増減明細
+            </button>
+          </div>
+          <div id="invBreakdownItemsControls" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <select id="invBreakdownStockFilter" class="form-select"
+              style="width: auto; font-size: 0.8rem; padding: 5px 10px; height: auto;">
+              <option value="positive" selected>在庫ありのみ (&gt; 0)</option>
+              <option value="all">すべて表示（在庫0・マイナス含む）</option>
+              <option value="zero_or_neg">在庫0・マイナスのみ</option>
+            </select>
+            <input type="search" id="invBreakdownSearchInput" class="form-input"
+              placeholder="品名・英語名・SKU・保管場所で検索..."
+              style="width: 230px; font-size: 0.8rem; padding: 5px 10px; height: auto;">
+          </div>
+        </div>
+
+        <!-- 明細テーブル本体 -->
+        <div id="invBreakdownTableScroll"
+          style="flex: 1; min-height: 0; overflow: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff;">
+          <!-- JSで動的描画 -->
+        </div>
+      </div>
+
+      <div class="modal-footer"
+        style="padding: 10px 18px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+        <span style="font-size: 0.74rem; color: #64748b;">
+          ※ 理論評価額 ＝ 在庫マスタの現在庫数 × 確定仕入単価（入庫ロットの諸費用按分単価含む）で算出しています。
+        </span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseInvBreakdownModalFooter"
+          style="padding: 6px 18px; font-weight: 700;">閉じる</button>
+      </div>
+    </div>
+  </div>
+
   <!-- トースト通知コンテナ -->
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261208_retro_cogs_sync"></script>
+  <script src="js/app.bundle.js?v=20261208_inv_asset_breakdown"></script>
 </body>
 
 </html>
