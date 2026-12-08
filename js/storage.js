@@ -1747,6 +1747,7 @@ export function resolveInventoryMasterCostForLine(item, invList = null, lotsList
   }
   // 在庫マスタで解決できない場合は入荷ロット（inventory_lots）の最新仕入原価から解決
   const lots = Array.isArray(lotsList) ? lotsList : getInventoryLotList();
+  const matchedMasterNameEnKey = matchedMaster?.nameEn ? getMasterKey(matchedMaster.nameEn) : '';
   for (const lot of lots) {
     if (!lot || !Array.isArray(lot.items)) continue;
     const lotItem = lot.items.find(li => {
@@ -1756,7 +1757,9 @@ export function resolveInventoryMasterCostForLine(item, invList = null, lotsList
       const lNameKey = getMasterKey(lName);
       if (lId && candidateIds.has(lId)) return true;
       if (normNameKey && lNameKey && lNameKey === normNameKey) return true;
+      if (normNameEnKey && lNameKey && lNameKey === normNameEnKey) return true;
       if (matchedMasterNameKey && lNameKey && lNameKey === matchedMasterNameKey) return true;
+      if (matchedMasterNameEnKey && lNameKey && lNameKey === matchedMasterNameEnKey) return true;
       if (candidateSku && lName && lName.toUpperCase().startsWith(candidateSku)) return true;
       return false;
     });
@@ -1826,6 +1829,96 @@ export function recalculateDocCostTotals(doc) {
   doc.assignedCogs = totalDocCogs;
   doc.costTotal = totalDocCogs;
   return totalDocCogs;
+}
+
+/**
+ * 先行確定済みの売上伝票のうち、原価（costPrice / assignedCogs）が未設定のまま残っている有償明細について、
+ * 最新の在庫マスタ・商品マスタ（英語表記紐づけ含む）・入荷ロットから仕入原価を遡及再計算し、履歴・サーバーへ保存する。
+ * ※ 既に原価が設定されている明細行や過去の実績値は変更しない。
+ * @param {{ syncToServer?: boolean }} [options]
+ * @returns {{ updatedCount: number, updatedDocs: Array<{ id: string, docNumber: string, prevCostTotal: number, newCostTotal: number }> }}
+ */
+export function recalculateMissingDocCostsFromInventory(options = {}) {
+  try {
+    const raw = localStorage.getItem(KEYS.HISTORY);
+    if (!raw) return { updatedCount: 0, updatedDocs: [] };
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || list.length === 0) return { updatedCount: 0, updatedDocs: [] };
+
+    const nowIso = new Date().toISOString();
+    const updatedDocs = [];
+
+    list.forEach((summary, idx) => {
+      if (!summary) return;
+      if (summary.isCancelled === true || summary.isCancelled === 'true' || summary.docType === 'estimate') return;
+      if (summary.isIssued === false || summary.status === 'draft') return;
+      if (summary.isSuperseded === true || summary.status === 'superseded') return;
+      if (summary.fullDoc && (summary.fullDoc.isSuperseded === true || summary.fullDoc.status === 'superseded')) return;
+
+      const baseDoc = summary.fullDoc ? JSON.parse(JSON.stringify(summary.fullDoc)) : JSON.parse(JSON.stringify(summary));
+      const baseItems = (Array.isArray(baseDoc.items) && baseDoc.items.length > 0)
+        ? baseDoc.items
+        : (Array.isArray(summary.items) ? JSON.parse(JSON.stringify(summary.items)) : []);
+      if (baseItems.length === 0) return;
+
+      // 原価未設定の有償明細があるか事前チェック（全明細に原価が入っていてヘッダも一致していればスキップ）
+      const missingCountBefore = baseItems.filter(it =>
+        it &&
+        (Number(it.unitPrice) || 0) > 0 &&
+        !(Number(it.costPrice) > 0) &&
+        !(Number(it.assignedCogs) > 0)
+      ).length;
+      const prevHeaderCost = Number(summary.costTotal ?? summary.assignedCogs ?? 0) || 0;
+      const lineSumBefore = baseItems.reduce((s, it) => {
+        if (!it || (Number(it.unitPrice) || 0) <= 0) return s;
+        const q = Math.max(1, Number(it.quantity) || 1);
+        return s + (Number(it.assignedCogs) > 0 ? Number(it.assignedCogs) : ((Number(it.costPrice) || 0) * q));
+      }, 0);
+      if (missingCountBefore === 0 && prevHeaderCost === lineSumBefore) return;
+
+      baseDoc.items = baseItems;
+      const newCostTotal = recalculateDocCostTotals(baseDoc);
+      const missingCountAfter = baseDoc.items.filter(it =>
+        it &&
+        (Number(it.unitPrice) || 0) > 0 &&
+        !(Number(it.costPrice) > 0) &&
+        !(Number(it.assignedCogs) > 0)
+      ).length;
+
+      if (newCostTotal !== prevHeaderCost || missingCountAfter < missingCountBefore) {
+        baseDoc.updatedAt = nowIso;
+        list[idx] = {
+          ...summary,
+          items: baseDoc.items,
+          assignedCogs: newCostTotal,
+          costTotal: newCostTotal,
+          updatedAt: nowIso,
+          fullDoc: baseDoc
+        };
+        updatedDocs.push({
+          id: summary.id || '',
+          docNumber: summary.docNumber || '',
+          prevCostTotal: prevHeaderCost,
+          newCostTotal
+        });
+      }
+    });
+
+    if (updatedDocs.length > 0) {
+      localStorageSetItemAndSync(KEYS.HISTORY, JSON.stringify(list));
+      if (options.syncToServer !== false) {
+        saveServerInvoicesHistory(list).catch(e => {
+          console.warn('【先行伝票原価遡及連動】サーバー保存エラー:', e);
+        });
+      }
+      console.log('【先行伝票原価遡及連動】未設定伝票の売上原価を自動更新しました:', updatedDocs);
+    }
+
+    return { updatedCount: updatedDocs.length, updatedDocs };
+  } catch (e) {
+    console.warn('recalculateMissingDocCostsFromInventory error:', e);
+    return { updatedCount: 0, updatedDocs: [] };
+  }
 }
 
 export function saveDocToHistory(doc) {
@@ -5319,9 +5412,13 @@ export function deduplicateInventoryList(rawList) {
 
     if (!map.has(key)) {
       map.set(key, {
+        ...inv,
         id: inv.id || (`inv_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`),
         itemId: inv.itemId || '',
         name: normName,
+        nameEn: String(inv.nameEn || '').trim(),
+        unitEn: String(inv.unitEn || '').trim(),
+        hsCode: String(inv.hsCode || '').trim(),
         sku: (inv.sku || '').trim(),
         currentStock: Number(inv.currentStock) || 0,
         safetyStock: Number(inv.safetyStock) >= 0 ? Number(inv.safetyStock) : 5,
@@ -5354,6 +5451,9 @@ export function deduplicateInventoryList(rawList) {
       const existing = map.get(key);
       if (!existing.itemId && inv.itemId) existing.itemId = inv.itemId;
       if (!existing.sku && inv.sku) existing.sku = inv.sku;
+      if (!existing.nameEn && inv.nameEn) existing.nameEn = inv.nameEn;
+      if (!existing.unitEn && inv.unitEn) existing.unitEn = inv.unitEn;
+      if (!existing.hsCode && inv.hsCode) existing.hsCode = inv.hsCode;
       if (!existing.unitCost && inv.unitCost) existing.unitCost = inv.unitCost;
       if (!existing.unitPrice && inv.unitPrice) existing.unitPrice = inv.unitPrice;
       if (inv.safetyStock > existing.safetyStock) existing.safetyStock = inv.safetyStock;
@@ -5479,6 +5579,18 @@ export function getInventoryList() {
           existing.sku = prod.sku;
           modified = true;
         }
+        if (prod.nameEn !== undefined && existing.nameEn !== prod.nameEn && (prod.nameEn || !existing.nameEn)) {
+          existing.nameEn = prod.nameEn || '';
+          modified = true;
+        }
+        if (prod.unitEn !== undefined && existing.unitEn !== prod.unitEn && (prod.unitEn || !existing.unitEn)) {
+          existing.unitEn = prod.unitEn || '';
+          modified = true;
+        }
+        if (prod.hsCode !== undefined && existing.hsCode !== prod.hsCode && (prod.hsCode || !existing.hsCode)) {
+          existing.hsCode = prod.hsCode || '';
+          modified = true;
+        }
         const isTracked = (prod.name.includes('DP-5000') || prod.name.includes('バッテリー') || prod.name.includes('DP-MS') || prod.name.includes('メカニカルスプレッダー') || prod.name.includes('スプレッダー'));
         if (prod.hasSerial !== undefined) {
           if (Boolean(existing.hasSerial) !== Boolean(prod.hasSerial)) {
@@ -5498,6 +5610,9 @@ export function getInventoryList() {
           id: `inv_${prod.id}`,
           itemId: prod.id,
           name: prod.name,
+          nameEn: prod.nameEn || '',
+          unitEn: prod.unitEn || '',
+          hsCode: prod.hsCode || '',
           sku: prod.sku || '',
           hasSerial: isTracked,
           currentStock: 0,
@@ -5619,24 +5734,30 @@ export function saveInventoryItem(item) {
     const nowStr = new Date().toISOString().split('T')[0];
 
     const existingIndex = list.findIndex(i => i.id === id || (item.itemId && i.itemId === item.itemId));
+    const prev = existingIndex >= 0 ? list[existingIndex] : {};
     const updatedItem = {
+      ...prev,
       id,
-      itemId: item.itemId || (existingIndex >= 0 ? list[existingIndex].itemId : ''),
-      name: (item.name || '').trim(),
-      sku: (item.sku || '').trim(),
-      type: item.type || (existingIndex >= 0 ? (list[existingIndex].type || 'single') : 'single'),
-      hasSerial: item.hasSerial !== undefined ? !!item.hasSerial : (existingIndex >= 0 ? !!list[existingIndex].hasSerial : false),
-      bom: item.bom !== undefined ? item.bom : (existingIndex >= 0 ? list[existingIndex].bom : undefined),
-      bundleItems: Array.isArray(item.bundleItems) ? item.bundleItems : (existingIndex >= 0 ? list[existingIndex].bundleItems : undefined),
+      itemId: item.itemId || prev.itemId || '',
+      name: (item.name || prev.name || '').trim(),
+      nameEn: item.nameEn !== undefined ? String(item.nameEn || '').trim() : (prev.nameEn || ''),
+      unitEn: item.unitEn !== undefined ? String(item.unitEn || '').trim() : (prev.unitEn || ''),
+      hsCode: item.hsCode !== undefined ? String(item.hsCode || '').trim() : (prev.hsCode || ''),
+      sku: (item.sku !== undefined ? item.sku : (prev.sku || '')).trim(),
+      type: item.type || prev.type || 'single',
+      hasSerial: item.hasSerial !== undefined ? !!item.hasSerial : !!prev.hasSerial,
+      bom: item.bom !== undefined ? item.bom : prev.bom,
+      bundleItems: Array.isArray(item.bundleItems) ? item.bundleItems : prev.bundleItems,
       currentStock: Number(item.currentStock) || 0,
       safetyStock: Number(item.safetyStock) >= 0 ? Number(item.safetyStock) : 0,
-      unit: (item.unit || '個').trim(),
+      unit: (item.unit || prev.unit || '個').trim(),
       unitCost: Number(item.unitCost) || 0,
       unitPrice: Number(item.unitPrice) || 0,
-      location: (item.location || '').trim(),
-      lastInDate: item.lastInDate || (existingIndex >= 0 ? list[existingIndex].lastInDate : nowStr),
-      note: (item.note || '').trim(),
-      history: Array.isArray(item.history) ? item.history : (existingIndex >= 0 ? (list[existingIndex].history || []) : [])
+      location: (item.location !== undefined ? item.location : (prev.location || '')).trim(),
+      lastInDate: item.lastInDate || prev.lastInDate || nowStr,
+      note: (item.note !== undefined ? item.note : (prev.note || '')).trim(),
+      history: Array.isArray(item.history) ? item.history : (prev.history || []),
+      updatedAt: new Date().toISOString()
     };
 
     if (existingIndex >= 0) {
@@ -10195,6 +10316,7 @@ if (typeof window !== 'undefined') {
   window.resolveSerialUnitCostFromLots = resolveSerialUnitCostFromLots;
   window.expandBundleSerialAssignment = expandBundleSerialAssignment;
   window.recalculateDocCostTotals = recalculateDocCostTotals;
+  window.recalculateMissingDocCostsFromInventory = recalculateMissingDocCostsFromInventory;
   window.restoreAttendanceFromBackup = function () {
     const backup = localStorage.getItem(KEYS.ATTENDANCE + '_backup');
     if (backup && backup !== '[]') {

@@ -110,6 +110,7 @@ import {
   resolveSerialUnitCostFromLots,
   expandBundleSerialAssignment,
   recalculateDocCostTotals,
+  recalculateMissingDocCostsFromInventory,
   classifyBatteryVariant
 } from './storage.js';
 
@@ -5319,6 +5320,9 @@ function renderItemInputCards() {
           item.productId = saved.id;
           if (saved.sku && !item.sku) item.sku = saved.sku;
         }
+        if (typeof recalculateMissingDocCostsFromInventory === 'function') {
+          recalculateMissingDocCostsFromInventory();
+        }
         if (typeof renderItemMasterList === 'function') renderItemMasterList();
         if (typeof renderInventoryTable === 'function') renderInventoryTable();
         if (typeof populateSerialMgmtItemSelects === 'function') populateSerialMgmtItemSelects();
@@ -9321,6 +9325,12 @@ function handleSaveItemMaster(e) {
       }
     }
   }
+  if (typeof recalculateMissingDocCostsFromInventory === 'function') {
+    const costSyncRes = recalculateMissingDocCostsFromInventory();
+    if (costSyncRes && costSyncRes.updatedCount > 0) {
+      console.log(`【商品マスタ保存→先行伝票原価連動】${costSyncRes.updatedCount} 件の伝票原価を更新しました`, costSyncRes.updatedDocs);
+    }
+  }
   if (typeof renderInventoryTable === 'function') renderInventoryTable();
   if (typeof populateSerialMgmtItemSelects === 'function') populateSerialMgmtItemSelects();
   resetItemMasterForm();
@@ -10331,6 +10341,17 @@ function saveInventoryItemHandler() {
     (p.name && p.name.trim() === name) ||
     (oldInvSku && p.sku && String(p.sku).trim().toUpperCase() === oldInvSku)
   );
+  // 既存の英語表記(nameEn)と一致する名前が在庫欄に残っていた場合でも国内呼び名(existingProd.name)を誤って英語上書きしない
+  const keepDomesticName = Boolean(
+    existingProd &&
+    existingProd.name &&
+    existingProd.nameEn &&
+    typeof getMasterKey === 'function' &&
+    getMasterKey(name) === getMasterKey(existingProd.nameEn) &&
+    getMasterKey(existingProd.name) !== getMasterKey(name)
+  );
+  const resolvedProductName = keepDomesticName ? existingProd.name : name;
+
   if (!editId) {
     if (!existingProd) {
       const newProd = saveItemToMaster({
@@ -10346,19 +10367,21 @@ function saveInventoryItemHandler() {
       renderItemMasterList();
     } else {
       resolvedItemId = existingProd.id;
-      saveItemToMaster({ id: existingProd.id, name, sku, hasSerial }, false);
+      saveItemToMaster({ id: existingProd.id, name: resolvedProductName, sku, hasSerial }, false);
       renderItemMasterList();
     }
   } else if (existingProd) {
     resolvedItemId = existingProd.id;
-    saveItemToMaster({ id: existingProd.id, name, sku, hasSerial }, false);
+    saveItemToMaster({ id: existingProd.id, name: resolvedProductName, sku, hasSerial }, false);
     renderItemMasterList();
   }
 
   const itemData = {
     id: editId || undefined,
     itemId: resolvedItemId || undefined,
-    name,
+    name: resolvedProductName,
+    nameEn: (existingItem && existingItem.nameEn) || (existingProd && existingProd.nameEn) || '',
+    hsCode: (existingItem && existingItem.hsCode) || (existingProd && existingProd.hsCode) || '',
     sku,
     type,
     hasSerial,
@@ -10374,7 +10397,10 @@ function saveInventoryItemHandler() {
 
   const saved = saveInventoryItem(itemData);
   if (saved) {
-    showToast(`品目「${name}」を商品マスタおよび在庫台帳に保存しました！`, 'success');
+    if (typeof recalculateMissingDocCostsFromInventory === 'function') {
+      recalculateMissingDocCostsFromInventory();
+    }
+    showToast(`品目「${resolvedProductName}」を商品マスタおよび在庫台帳に保存しました！`, 'success');
     resetInventoryForm();
     renderInventoryTable();
     populateExpenseInventoryDropdown();
@@ -17368,12 +17394,30 @@ function submitInventoryLotStockIn() {
     }
   }
 
+  // 先行確定済みの売上伝票で原価が未設定（0円）のまま残っている明細へロット実績原価を遡及反映！
+  let updatedCostDocsCount = 0;
+  if (typeof recalculateMissingDocCostsFromInventory === 'function') {
+    const costSyncRes = recalculateMissingDocCostsFromInventory();
+    if (costSyncRes && costSyncRes.updatedCount > 0) {
+      updatedCostDocsCount = costSyncRes.updatedCount;
+      console.log(`【ロット入庫→売上原価連動】先行確定伝票 ${updatedCostDocsCount} 件に売上原価を遡及反映しました`, costSyncRes.updatedDocs);
+    }
+  }
+
   renderInventoryTable();
   renderInventorySerialTable();
   if (typeof renderSerialsManagementTable === 'function') renderSerialsManagementTable();
   renderInventoryLotTable();
+  if (updatedCostDocsCount > 0 && typeof renderAccountingDashboard === 'function') {
+    try { renderAccountingDashboard(); } catch (e) { }
+  }
   console.log('【混載ロット入庫】確定保存処理 完了', lotData);
-  showToast(`混載ロット「${lotNumber}」（${lotItemRows.length}品目・計${totalQty}台）の入庫および確定原価按分計算を完了しました！`, 'success');
+  showToast(
+    updatedCostDocsCount > 0
+      ? `混載ロット「${lotNumber}」（${lotItemRows.length}品目・計${totalQty}台）を保存し、先行伝票 ${updatedCostDocsCount}件の売上原価も更新しました！`
+      : `混載ロット「${lotNumber}」（${lotItemRows.length}品目・計${totalQty}台）の入庫および確定原価按分計算を完了しました！`,
+    'success'
+  );
 }
 
 window.submitInventoryLotStockIn = submitInventoryLotStockIn;
