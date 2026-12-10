@@ -27,7 +27,9 @@ import {
   deleteDocFromHistory,
   getDocFromHistory,
   exportDataAsJSON,
+  parseBackupPreview,
   importDataFromJSON,
+  restoreAllDataToServer,
   getItemMasterList,
   saveItemMasterList,
   saveItemToMaster,
@@ -6403,27 +6405,95 @@ function setupEventListeners() {
   // JSONエクスポート
   if (DOM.btnExportJSON) {
     DOM.btnExportJSON.addEventListener('click', () => {
-      exportDataAsJSON();
-      showToast('バックアップJSONをダウンロードしました', 'success');
+      console.log('【バックアップ】全データJSONエクスポート開始');
+      const exported = exportDataAsJSON();
+      console.log('【バックアップ】全データJSONエクスポート完了', {
+        version: exported?.version,
+        history: exported?.history?.length || 0,
+        inventory: exported?.inventory?.length || 0,
+        inventoryLots: exported?.inventoryLots?.length || 0,
+        inventorySerials: exported?.inventorySerials?.length || 0,
+        purchaseOrders: exported?.purchaseOrders?.length || 0,
+        expenses: exported?.expenses?.length || 0
+      });
+      showToast('全業務データのバックアップJSONをダウンロードしました', 'success');
     });
   }
 
-  // JSONインポート
+  // JSONインポート（プレビュー確認＋ローカル＆クラウド完全復元）
   if (DOM.fileImportJSON) {
     DOM.fileImportJSON.addEventListener('change', (e) => {
-      const file = e.target.files[0];
+      const inputEl = e.target;
+      const file = inputEl && inputEl.files ? inputEl.files[0] : null;
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (event) => {
-        const result = importDataFromJSON(event.target.result);
-        if (result.success) {
-          if (result.activeDoc) {
-            applyLoadedDocToEditor(result.activeDoc, { saveActive: true });
+      reader.onload = async (event) => {
+        try {
+          const jsonText = event.target.result;
+          const preview = parseBackupPreview(jsonText);
+          if (!preview.valid) {
+            alert('読み込みに失敗しました: ' + preview.error);
+            return;
           }
+          const c = preview.counts || {};
+          const dtText = preview.exportDate
+            ? new Date(preview.exportDate).toLocaleString('ja-JP')
+            : '不明';
+          const fmtCnt = (val) => (val === null || val === undefined) ? '旧形式のため未含(現状維持)' : `${val}件`;
+          const confirmMsg =
+            `以下のバックアップファイルからデータを復元しますか？\n\n` +
+            `■ 作成日時: ${dtText} (形式 v${preview.version})\n` +
+            `■ 伝票履歴: ${fmtCnt(c.history)}\n` +
+            `■ 在庫品目: ${fmtCnt(c.inventory)} / 入荷ロット: ${fmtCnt(c.inventoryLots)} / シリアル: ${fmtCnt(c.inventorySerials)}\n` +
+            `■ 発注書(PO): ${fmtCnt(c.purchaseOrders)} / 経費: ${fmtCnt(c.expenses)}\n` +
+            `■ 手動仕訳: ${fmtCnt(c.manualJournals)} / 給与明細: ${fmtCnt(c.payrollRecords)} / 勤怠: ${fmtCnt(c.attendance)}\n\n` +
+            `※ このブラウザおよびクラウド上の対象データが上記バックアップ時点の状態に置き換わります。\n` +
+            `※ 念のため、まだ現在のデータをダウンロードしていない場合は「キャンセル」して先に保存してください。`;
+          if (!window.confirm(confirmMsg)) {
+            return;
+          }
+
+          console.log('【バックアップ復元】実行開始', { version: preview.version, exportDate: preview.exportDate, counts: c });
+          const result = importDataFromJSON(jsonText);
+          if (!result.success) {
+            alert('読み込みに失敗しました: ' + result.error);
+            return;
+          }
+
+          if (result.activeDoc) {
+            applyLoadedDocToEditor(result.activeDoc, { saveActive: false });
+          } else if (result.hasActiveDocKey && typeof createEmptyInvoice === 'function') {
+            applyLoadedDocToEditor(createEmptyInvoice('invoice'), { saveActive: false });
+          }
+
+          if (typeof updateClientMasterDatalist === 'function') updateClientMasterDatalist();
+          if (typeof updatePortalInfo === 'function') updatePortalInfo();
+          if (typeof updateAttendanceUI === 'function') updateAttendanceUI();
+          if (typeof populateExpenseInventoryDropdown === 'function') populateExpenseInventoryDropdown();
+          if (typeof refreshCurrentViewUI === 'function') refreshCurrentViewUI();
+
+          showToast('☁️ クラウドへ復元データを反映しています...', 'info');
+          const srvRes = await restoreAllDataToServer(result.data);
+          console.log('【バックアップ復元】完了', srvRes);
+
+          if (!srvRes.success) {
+            alert(
+              'このブラウザへの復元は完了しましたが、クラウド（他端末共有）への反映に失敗しました:\n' +
+              srvRes.error +
+              '\n\n通信状態をご確認のうえ、再度復元を実行してください。'
+            );
+            return;
+          }
+
+          if (typeof refreshCurrentViewUI === 'function') refreshCurrentViewUI();
           closeBackupModal();
-          showToast('データを正常に復元しました！', 'success');
-        } else {
-          alert('読み込みに失敗しました: ' + result.error);
+          if (srvRes.offline) {
+            showToast('ローカルブラウザへ全データを復元しました（未ログインのためクラウド反映は保留）', 'success');
+          } else {
+            showToast('🎉 全業務データをローカル・クラウドともに完全復元しました！', 'success');
+          }
+        } finally {
+          inputEl.value = '';
         }
       };
       reader.readAsText(file);

@@ -1102,6 +1102,75 @@ def save_fs_collection(col_name, data_list, id_field='id', deleted_ids=None):
         print(f"[Firestore] save_fs_collection error in {col_name}: {e}")
         return False, str(e)
 
+def replace_fs_collection(col_name, data_list, id_field='id', deleted_ids=None, fallback_id_fn=None):
+    """
+    バックアップ復元専用：コレクションの内容を data_list で完全洗い替え（Replace）する。
+    - バックアップ後に追加された余剰ドキュメントや墓石(_deleted)を削除する
+    - updatedAt による先祖返りブロックを行わず、バックアップ時点の状態で上書きする
+    - DELETED_SETTINGS_MAP 対象コレクションは削除済みIDリストも復元状態に合わせて同期する
+    """
+    if not db:
+        return False, "Firestore DB is not initialized"
+    if not isinstance(data_list, list):
+        return False, f"data_list must be a list for {col_name}"
+    try:
+        target_map = {}
+        for item in data_list:
+            if not isinstance(item, dict):
+                continue
+            if col_name == 'expenses':
+                clean_item = sanitize_expense_item(item)
+                if not clean_item:
+                    continue
+            else:
+                clean_item = sanitize_fs_data(item)
+
+            raw_id = clean_item.get(id_field)
+            if not raw_id and fallback_id_fn:
+                raw_id = fallback_id_fn(clean_item)
+            clean_id = str(raw_id or '').strip().replace('/', '_')
+            if not clean_id:
+                continue
+            if not clean_item.get(id_field):
+                clean_item[id_field] = clean_id
+            target_map[clean_id] = clean_item
+
+        batch = db.batch()
+        count = 0
+
+        # バックアップに存在しない余分なドキュメント（後から追加されたデータや墓石）を削除
+        for doc in db.collection(col_name).stream():
+            if doc.id not in target_map:
+                batch.delete(db.collection(col_name).document(doc.id))
+                count += 1
+                if count >= 450:
+                    batch.commit()
+                    batch = db.batch()
+                    count = 0
+
+        # バックアップのドキュメントを強制書き込み（タイムスタンプ巻き戻しを許可）
+        for clean_id, clean_item in target_map.items():
+            batch.set(db.collection(col_name).document(clean_id), clean_item)
+            count += 1
+            if count >= 450:
+                batch.commit()
+                batch = db.batch()
+                count = 0
+
+        if count > 0:
+            batch.commit()
+
+        # 削除済みID永続リストもバックアップ時点の状態へ復元
+        settings_doc_name = DELETED_SETTINGS_MAP.get(col_name)
+        if settings_doc_name and deleted_ids is not None:
+            cleaned_del = [str(x).strip() for x in deleted_ids if x]
+            db.collection('settings').document(settings_doc_name).set({'ids': cleaned_del[-500:]})
+
+        return True, ""
+    except Exception as e:
+        print(f"[Firestore] replace_fs_collection error in {col_name}: {e}")
+        return False, str(e)
+
 def delete_fs_item(col_name, item_id):
     """
     指定コレクションから指定IDのドキュメントを個別削除する。
@@ -1589,6 +1658,7 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 f_pay_set = pool.submit(get_fs_document, 'settings', 'payroll_settings', DEFAULT_PAYROLL_SETTINGS)
                 f_prev_inc = pool.submit(get_fs_document, 'settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME)
                 f_active_doc = pool.submit(get_fs_document, 'settings', 'active_doc', None)
+                f_locked_months = pool.submit(get_fs_document, 'settings', 'locked_months', {'months': []})
 
                 del_expense_ids = list(f_del_exp.result())
                 del_item_ids = list(f_del_item.result())
@@ -1629,7 +1699,8 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                     'payrollRecords': f_pay_rec.result(),
                     'payrollSettings': f_pay_set.result(),
                     'previousYearIncome': f_prev_inc.result(),
-                    'activeDoc': active_doc
+                    'activeDoc': active_doc,
+                    'lockedMonths': f_locked_months.result().get('months', []) if isinstance(f_locked_months.result(), dict) else []
                 }
             self._send_json_response(data)
             return
@@ -1757,6 +1828,8 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                         existing_cat['nonStockCategories'] = payload['nonStockCategories']
                     existing_cat['updatedAt'] = datetime.now().isoformat()
                     save_fs_document('settings', 'item_categories', existing_cat)
+                if 'lockedMonths' in payload and isinstance(payload['lockedMonths'], list):
+                    save_fs_document('settings', 'locked_months', {'months': payload['lockedMonths'], 'updatedAt': datetime.now().isoformat()})
                     
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -1767,6 +1840,119 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        # バックアップからの完全復元 (Replace: 指定されたコレクションと設定をバックアップ時点へ巻き戻す)
+        if self.path == '/api/sync/restore-all':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8')
+            try:
+                payload = json.loads(post_data)
+                if not isinstance(payload, dict):
+                    raise ValueError("バックアップJSONの形式が不正です")
+
+                errors = []
+                restored_sections = []
+
+                def _run_replace(col, list_val, del_ids=None, fb_fn=None):
+                    ok, err = replace_fs_collection(col, list_val, deleted_ids=del_ids, fallback_id_fn=fb_fn)
+                    if ok:
+                        restored_sections.append(col)
+                    else:
+                        errors.append(f"{col}: {err}")
+
+                if 'history' in payload and isinstance(payload['history'], list):
+                    _run_replace('invoices', payload['history'], del_ids=payload.get('deletedDocIds', []))
+                elif 'invoicesHistory' in payload and isinstance(payload['invoicesHistory'], list):
+                    _run_replace('invoices', payload['invoicesHistory'], del_ids=payload.get('deletedDocIds', []))
+
+                if 'itemMaster' in payload and isinstance(payload['itemMaster'], list):
+                    _run_replace('items', payload['itemMaster'], del_ids=payload.get('deletedItemIds', []))
+                elif 'masterItems' in payload and isinstance(payload['masterItems'], list):
+                    _run_replace('items', payload['masterItems'], del_ids=payload.get('deletedItemIds', []))
+
+                if 'clientMaster' in payload and isinstance(payload['clientMaster'], list):
+                    _run_replace('clients', payload['clientMaster'], del_ids=[])
+                elif 'masterClients' in payload and isinstance(payload['masterClients'], list):
+                    _run_replace('clients', payload['masterClients'], del_ids=[])
+
+                if 'expenses' in payload and isinstance(payload['expenses'], list):
+                    _run_replace('expenses', payload['expenses'], del_ids=payload.get('deletedExpenseIds', []))
+
+                if 'attendance' in payload and isinstance(payload['attendance'], list):
+                    _run_replace('attendance', payload['attendance'], fb_fn=lambda x: f"att_{x.get('date')}" if x.get('date') else '')
+
+                if 'inventory' in payload and isinstance(payload['inventory'], list):
+                    _run_replace('inventory', payload['inventory'], del_ids=payload.get('deletedInventoryIds', []))
+
+                if 'inventoryLots' in payload and isinstance(payload['inventoryLots'], list):
+                    _run_replace('inventory_lots', payload['inventoryLots'], del_ids=[], fb_fn=lambda x: x.get('lotNumber') or '')
+
+                if 'inventorySerials' in payload and isinstance(payload['inventorySerials'], list):
+                    _run_replace('inventory_serials', payload['inventorySerials'], fb_fn=lambda x: x.get('serialNumber') or '')
+
+                if 'purchaseOrders' in payload and isinstance(payload['purchaseOrders'], list):
+                    _run_replace('purchase_orders', payload['purchaseOrders'], del_ids=payload.get('deletedPoIds', []))
+
+                if 'accountMaster' in payload and isinstance(payload['accountMaster'], list):
+                    _run_replace('account_master', payload['accountMaster'])
+
+                if 'manualJournals' in payload and isinstance(payload['manualJournals'], list):
+                    _run_replace('manual_journals', payload['manualJournals'], del_ids=[])
+
+                if 'payrollRecords' in payload and isinstance(payload['payrollRecords'], list):
+                    _run_replace('payroll_records', payload['payrollRecords'])
+
+                def _run_save_doc(doc_name, doc_data):
+                    ok, err = save_fs_document('settings', doc_name, doc_data)
+                    if ok:
+                        restored_sections.append(f"settings/{doc_name}")
+                    else:
+                        errors.append(f"settings/{doc_name}: {err}")
+
+                if 'issuerProfile' in payload and isinstance(payload['issuerProfile'], dict):
+                    _run_save_doc('issuer', payload['issuerProfile'])
+                if 'fiscalSettings' in payload and isinstance(payload['fiscalSettings'], dict):
+                    _run_save_doc('fiscal_settings', payload['fiscalSettings'])
+                if 'purchaseMappings' in payload and isinstance(payload['purchaseMappings'], dict):
+                    _run_save_doc('purchase_mappings', payload['purchaseMappings'])
+                if 'attendanceEmployee' in payload and isinstance(payload['attendanceEmployee'], dict):
+                    _run_save_doc('attendance_employee', payload['attendanceEmployee'])
+                if 'payrollSettings' in payload and isinstance(payload['payrollSettings'], dict):
+                    _run_save_doc('payroll_settings', payload['payrollSettings'])
+                if 'previousYearIncome' in payload and isinstance(payload['previousYearIncome'], dict):
+                    _run_save_doc('previous_year_income', payload['previousYearIncome'])
+                if 'lockedMonths' in payload and isinstance(payload['lockedMonths'], list):
+                    _run_save_doc('locked_months', {'months': payload['lockedMonths'], 'updatedAt': datetime.now().isoformat()})
+                if 'itemCategories' in payload or 'nonStockCategories' in payload:
+                    cat_doc = get_fs_document('settings', 'item_categories', {}) or {}
+                    if 'itemCategories' in payload and isinstance(payload['itemCategories'], list):
+                        cat_doc['itemCategories'] = payload['itemCategories']
+                    if 'nonStockCategories' in payload and isinstance(payload['nonStockCategories'], list):
+                        cat_doc['nonStockCategories'] = payload['nonStockCategories']
+                    cat_doc['updatedAt'] = datetime.now().isoformat()
+                    _run_save_doc('item_categories', cat_doc)
+                if 'activeDoc' in payload:
+                    if isinstance(payload['activeDoc'], dict):
+                        _run_save_doc('active_doc', payload['activeDoc'])
+                    elif db:
+                        db.collection('settings').document('active_doc').delete()
+                        restored_sections.append('settings/active_doc(cleared)')
+
+                if errors:
+                    raise Exception(" / ".join(errors))
+
+                print(f"[Backup Restore] 完全復元完了: {len(restored_sections)} セクション ({', '.join(restored_sections)})")
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "restoredSections": restored_sections}, ensure_ascii=False).encode('utf-8'))
+            except Exception as e:
+                print(f"[Backup Restore Error]: {e}")
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}, ensure_ascii=False).encode('utf-8'))
             return
 
         # 勘定科目マスタ保存API

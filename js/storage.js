@@ -5150,11 +5150,14 @@ export function saveAttendanceEmployee(info) {
 // ==========================================================================
 
 /**
- * 全データをJSON形式でダウンロード（バックアップ）
+ * アプリ内の全データ・設定・台帳をまとめた完全バックアップオブジェクトを生成
  */
-export function exportDataAsJSON() {
-  const backupData = {
-    version: '2.0',
+export function buildFullBackupData() {
+  const safeGet = (key) => {
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
+  };
+  return {
+    version: '3.0',
     exportDate: new Date().toISOString(),
     activeDoc: loadActiveDoc(),
     issuerProfile: loadIssuerProfile(),
@@ -5165,12 +5168,40 @@ export function exportDataAsJSON() {
     userPriceHistory: getUserPriceHistoryMap(),
     expenses: getExpenseList(),
     attendance: getAttendanceList(),
+    attendanceEmployee: typeof getAttendanceEmployee === 'function' ? getAttendanceEmployee() : { empNo: '2', empName: '宮崎真輔' },
     inventory: getInventoryList(),
+    inventoryLots: typeof getInventoryLotList === 'function' ? getInventoryLotList() : [],
+    inventorySerials: typeof getInventorySerialList === 'function' ? getInventorySerialList() : [],
+    purchaseOrders: typeof getPurchaseOrderList === 'function' ? getPurchaseOrderList() : [],
+    deletedPoIds: typeof getDeletedPurchaseOrderIds === 'function' ? Array.from(getDeletedPurchaseOrderIds()) : [],
     purchaseMappings: getPurchaseMappings(),
     itemCategories: getItemCategoryList(),
     nonStockCategories: getNonStockCategories(),
-    fiscalSettings: getFiscalSettings()
+    fiscalSettings: getFiscalSettings(),
+    accountMaster: typeof getAccountMasterList === 'function' ? getAccountMasterList() : [],
+    manualJournals: typeof getManualJournals === 'function' ? getManualJournals() : [],
+    lockedMonths: typeof getLockedMonths === 'function' ? getLockedMonths() : [],
+    payrollRecords: typeof getPayrollRecords === 'function' ? getPayrollRecords() : [],
+    payrollSettings: typeof getPayrollSettings === 'function' ? getPayrollSettings() : {},
+    previousYearIncome: typeof getPreviousYearIncome === 'function' ? getPreviousYearIncome() : {},
+    trashHistory: typeof getTrashList === 'function' ? getTrashList() : [],
+    deletedDocIds: typeof getDeletedDocIds === 'function' ? Array.from(getDeletedDocIds()) : [],
+    deletedExpenseIds: typeof getDeletedExpenseIds === 'function' ? Array.from(getDeletedExpenseIds()) : [],
+    deletedItemIds: typeof getDeletedItemIds === 'function' ? Array.from(getDeletedItemIds()) : [],
+    deletedInventoryIds: typeof getDeletedInventoryIds === 'function' ? Array.from(getDeletedInventoryIds()) : [],
+    deletedSerials: typeof getDeletedSerialNumbers === 'function' ? Array.from(getDeletedSerialNumbers()) : [],
+    appPreferences: {
+      exportBankInfoEn: safeGet('alva_export_bank_info_en'),
+      activeExpenseClaimant: safeGet('alva_active_expense_claimant')
+    }
   };
+}
+
+/**
+ * 全データをJSON形式でダウンロード（バックアップ）
+ */
+export function exportDataAsJSON() {
+  const backupData = buildFullBackupData();
 
   const jsonStr = JSON.stringify(backupData, null, 2);
   const blob = new Blob([jsonStr], { type: 'application/json' });
@@ -5183,66 +5214,220 @@ export function exportDataAsJSON() {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  return backupData;
 }
 
 /**
- * JSONファイルからデータを復元
+ * バックアップJSONの妥当性を検証し、確認ダイアログ用のサマリーを返す
+ */
+export function parseBackupPreview(jsonString) {
+  try {
+    const data = JSON.parse(jsonString);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { valid: false, error: '不正なJSONフォーマットです' };
+    }
+    const hasKnownSection = (
+      Array.isArray(data.history) ||
+      Array.isArray(data.invoicesHistory) ||
+      Array.isArray(data.inventory) ||
+      Array.isArray(data.expenses) ||
+      Array.isArray(data.itemMaster) ||
+      Array.isArray(data.clientMaster) ||
+      typeof data.issuerProfile === 'object'
+    );
+    if (!hasKnownSection) {
+      return { valid: false, error: 'Alva-works ERP のバックアップデータではないようです' };
+    }
+    const historyArr = Array.isArray(data.history) ? data.history : (Array.isArray(data.invoicesHistory) ? data.invoicesHistory : []);
+    return {
+      valid: true,
+      data,
+      version: String(data.version || '1.0'),
+      exportDate: data.exportDate || '',
+      counts: {
+        history: historyArr.length,
+        inventory: Array.isArray(data.inventory) ? data.inventory.length : null,
+        inventoryLots: Array.isArray(data.inventoryLots) ? data.inventoryLots.length : null,
+        inventorySerials: Array.isArray(data.inventorySerials) ? data.inventorySerials.length : null,
+        purchaseOrders: Array.isArray(data.purchaseOrders) ? data.purchaseOrders.length : null,
+        expenses: Array.isArray(data.expenses) ? data.expenses.length : null,
+        manualJournals: Array.isArray(data.manualJournals) ? data.manualJournals.length : null,
+        payrollRecords: Array.isArray(data.payrollRecords) ? data.payrollRecords.length : null,
+        attendance: Array.isArray(data.attendance) ? data.attendance.length : null
+      }
+    };
+  } catch (e) {
+    return { valid: false, error: e.message || 'JSONの読み込みに失敗しました' };
+  }
+}
+
+/**
+ * JSONファイルからローカルストレージへ全データを完全復元（クラウド同期は restoreAllDataToServer で実行）
  */
 export function importDataFromJSON(jsonString) {
   try {
     const data = JSON.parse(jsonString);
-    if (!data || typeof data !== 'object') {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
       throw new Error('不正なJSONフォーマットです');
     }
 
-    if (data.issuerProfile) {
-      localStorageSetItemAndSync(KEYS.ISSUER_PROFILE, JSON.stringify(data.issuerProfile));
+    // 復元前の自動バックグラウンドpushタイマーが走っていればキャンセル
+    if (syncTimeout) {
+      clearTimeout(syncTimeout);
+      syncTimeout = null;
     }
-    if (data.history && Array.isArray(data.history)) {
-      localStorageSetItemAndSync(KEYS.HISTORY, JSON.stringify(data.history));
+
+    if (data.issuerProfile && typeof data.issuerProfile === 'object') {
+      localStorageSetItemOnly(KEYS.ISSUER_PROFILE, JSON.stringify(data.issuerProfile));
     }
-    if (data.activeDoc) {
-      localStorageSetItemAndSync(KEYS.ACTIVE_DOC, JSON.stringify(data.activeDoc));
+    const historyArr = Array.isArray(data.history) ? data.history : (Array.isArray(data.invoicesHistory) ? data.invoicesHistory : null);
+    if (historyArr) {
+      localStorageSetItemOnly(KEYS.HISTORY, JSON.stringify(historyArr));
     }
-    if (data.itemMaster && Array.isArray(data.itemMaster)) {
-      localStorageSetItemAndSync(KEYS.ITEM_MASTER, JSON.stringify(data.itemMaster));
+    if ('activeDoc' in data) {
+      if (data.activeDoc && typeof data.activeDoc === 'object') {
+        localStorageSetItemOnly(KEYS.ACTIVE_DOC, JSON.stringify(data.activeDoc));
+      } else {
+        localStorage.removeItem(KEYS.ACTIVE_DOC);
+      }
     }
-    if (data.clientMaster && Array.isArray(data.clientMaster)) {
-      localStorageSetItemAndSync(KEYS.CLIENT_MASTER, JSON.stringify(data.clientMaster));
+    const itemArr = Array.isArray(data.itemMaster) ? data.itemMaster : (Array.isArray(data.masterItems) ? data.masterItems : null);
+    if (itemArr) {
+      localStorageSetItemOnly(KEYS.ITEM_MASTER, JSON.stringify(itemArr));
     }
-    if (data.discountReasons && Array.isArray(data.discountReasons)) {
-      localStorageSetItemAndSync(KEYS.DISCOUNT_REASONS, JSON.stringify(data.discountReasons));
+    const clientArr = Array.isArray(data.clientMaster) ? data.clientMaster : (Array.isArray(data.masterClients) ? data.masterClients : null);
+    if (clientArr) {
+      localStorageSetItemOnly(KEYS.CLIENT_MASTER, JSON.stringify(clientArr));
+    }
+    if (Array.isArray(data.discountReasons)) {
+      localStorageSetItemOnly(KEYS.DISCOUNT_REASONS, JSON.stringify(data.discountReasons));
     }
     if (data.userPriceHistory && typeof data.userPriceHistory === 'object') {
-      localStorageSetItemAndSync(KEYS.USER_PRICE_HISTORY, JSON.stringify(data.userPriceHistory));
+      localStorageSetItemOnly(KEYS.USER_PRICE_HISTORY, JSON.stringify(data.userPriceHistory));
     }
-    if (data.expenses && Array.isArray(data.expenses)) {
-      localStorageSetItemAndSync(KEYS.EXPENSES, JSON.stringify(data.expenses));
+    if (Array.isArray(data.expenses)) {
+      localStorageSetItemOnly(KEYS.EXPENSES, JSON.stringify(data.expenses));
     }
-    if (data.attendance && Array.isArray(data.attendance)) {
-      localStorageSetItemAndSync(KEYS.ATTENDANCE, JSON.stringify(data.attendance));
+    if (Array.isArray(data.attendance)) {
+      localStorageSetItemOnly(KEYS.ATTENDANCE, JSON.stringify(data.attendance));
     }
-    if (data.inventory && Array.isArray(data.inventory)) {
-      localStorageSetItemAndSync(KEYS.INVENTORY, JSON.stringify(data.inventory));
-      saveServerInventory(data.inventory).catch(() => { });
+    if (data.attendanceEmployee && typeof data.attendanceEmployee === 'object') {
+      localStorageSetItemOnly(KEYS.ATTENDANCE_EMPLOYEE, JSON.stringify(data.attendanceEmployee));
+    }
+    if (Array.isArray(data.inventory)) {
+      localStorageSetItemOnly(KEYS.INVENTORY, JSON.stringify(data.inventory));
+    }
+    if (Array.isArray(data.inventoryLots)) {
+      localStorageSetItemOnly(KEYS.INVENTORY_LOTS, JSON.stringify(data.inventoryLots));
+    }
+    if (Array.isArray(data.inventorySerials)) {
+      localStorageSetItemOnly(KEYS.INVENTORY_SERIALS, JSON.stringify(data.inventorySerials));
+    }
+    if (Array.isArray(data.purchaseOrders)) {
+      localStorageSetItemOnly(KEYS.PURCHASE_ORDERS, JSON.stringify(data.purchaseOrders));
+    }
+    if (Array.isArray(data.deletedPoIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_PO_IDS, JSON.stringify(data.deletedPoIds));
     }
     if (data.purchaseMappings && typeof data.purchaseMappings === 'object') {
-      localStorageSetItemAndSync(KEYS.PURCHASE_MAPPINGS, JSON.stringify(data.purchaseMappings));
-      saveServerPurchaseMappings(data.purchaseMappings).catch(() => { });
+      localStorageSetItemOnly(KEYS.PURCHASE_MAPPINGS, JSON.stringify(data.purchaseMappings));
     }
-    if (data.itemCategories && Array.isArray(data.itemCategories)) {
-      saveItemCategoryList(data.itemCategories);
+    if (Array.isArray(data.itemCategories)) {
+      localStorageSetItemOnly(KEYS.ITEM_CATEGORIES, JSON.stringify(data.itemCategories));
     }
-    if (data.nonStockCategories && Array.isArray(data.nonStockCategories)) {
-      saveNonStockCategories(data.nonStockCategories);
+    if (Array.isArray(data.nonStockCategories)) {
+      localStorageSetItemOnly(KEYS.NON_STOCK_CATEGORIES, JSON.stringify(data.nonStockCategories));
     }
     if (data.fiscalSettings && typeof data.fiscalSettings === 'object') {
-      saveFiscalSettings(data.fiscalSettings);
+      localStorageSetItemOnly(KEYS.FISCAL_SETTINGS, JSON.stringify(data.fiscalSettings));
     }
-    return { success: true, activeDoc: data.activeDoc || null };
+    if (Array.isArray(data.accountMaster)) {
+      localStorageSetItemOnly(KEYS.ACCOUNT_MASTER, JSON.stringify(data.accountMaster));
+    }
+    if (Array.isArray(data.manualJournals)) {
+      localStorageSetItemOnly(KEYS.MANUAL_JOURNALS, JSON.stringify(data.manualJournals));
+    }
+    if (Array.isArray(data.lockedMonths)) {
+      localStorageSetItemOnly(KEYS.LOCKED_MONTHS, JSON.stringify(data.lockedMonths));
+    }
+    if (Array.isArray(data.payrollRecords)) {
+      localStorageSetItemOnly(KEYS.PAYROLL_RECORDS, JSON.stringify(data.payrollRecords));
+    }
+    if (data.payrollSettings && typeof data.payrollSettings === 'object') {
+      localStorageSetItemOnly(KEYS.PAYROLL_SETTINGS, JSON.stringify(data.payrollSettings));
+    }
+    if (data.previousYearIncome && typeof data.previousYearIncome === 'object') {
+      localStorageSetItemOnly(KEYS.PREVIOUS_YEAR_INCOME, JSON.stringify(data.previousYearIncome));
+    }
+    if (Array.isArray(data.trashHistory)) {
+      localStorageSetItemOnly(KEYS.TRASH_HISTORY, JSON.stringify(data.trashHistory));
+    }
+    if (Array.isArray(data.deletedDocIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_DOC_IDS, JSON.stringify(data.deletedDocIds));
+    }
+    if (Array.isArray(data.deletedExpenseIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_EXPENSE_IDS, JSON.stringify(data.deletedExpenseIds));
+    }
+    if (Array.isArray(data.deletedItemIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_ITEM_IDS, JSON.stringify(data.deletedItemIds));
+    }
+    if (Array.isArray(data.deletedInventoryIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_INVENTORY_IDS, JSON.stringify(data.deletedInventoryIds));
+    }
+    if (Array.isArray(data.deletedSerials)) {
+      localStorageSetItemOnly(KEYS.DELETED_SERIALS, JSON.stringify(data.deletedSerials));
+    }
+    if (data.appPreferences && typeof data.appPreferences === 'object') {
+      if (typeof data.appPreferences.exportBankInfoEn === 'string') {
+        localStorageSetItemOnly('alva_export_bank_info_en', data.appPreferences.exportBankInfoEn);
+      }
+      if (typeof data.appPreferences.activeExpenseClaimant === 'string' && data.appPreferences.activeExpenseClaimant) {
+        localStorageSetItemOnly('alva_active_expense_claimant', data.appPreferences.activeExpenseClaimant);
+      }
+    }
+
+    return {
+      success: true,
+      activeDoc: ('activeDoc' in data) ? (data.activeDoc || null) : null,
+      hasActiveDocKey: ('activeDoc' in data),
+      data,
+      version: String(data.version || '1.0')
+    };
   } catch (e) {
     console.error('JSON Import error:', e);
     return { success: false, error: e.message };
+  }
+}
+
+/**
+ * 復元したバックアップデータをクラウド（Firestore）へも洗い替え同期する
+ */
+export async function restoreAllDataToServer(backupData) {
+  if (!backupData || typeof backupData !== 'object') {
+    return { success: false, error: '復元データが空です' };
+  }
+  const token = (typeof getFirebaseAuthToken === 'function') ? await getFirebaseAuthToken(false) : null;
+  if (!token) {
+    return { success: true, offline: true, message: '未ログインのためローカルのみに復元しました' };
+  }
+  const fetchFn = (typeof window !== 'undefined' && window.apiFetch) ? window.apiFetch : fetch;
+  try {
+    const res = await fetchFn('sync/restore-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(backupData)
+    });
+    const text = await res.text();
+    let resData = {};
+    try { resData = text ? JSON.parse(text) : {}; } catch (_) { }
+    if (!res.ok) {
+      throw new Error(resData.error || `HTTP ${res.status}`);
+    }
+    _lastPullAllOnlineAt = Date.now();
+    return { success: true, restoredSections: resData.restoredSections || [] };
+  } catch (err) {
+    console.error('[Backup Restore] サーバー復元失敗:', err);
+    return { success: false, error: err.message || String(err) };
   }
 }
 
@@ -10427,6 +10612,11 @@ if (typeof window !== 'undefined') {
   window.recalculateDocCostTotals = recalculateDocCostTotals;
   window.recalculateMissingDocCostsFromInventory = recalculateMissingDocCostsFromInventory;
   window.getLastPullAllOnlineAt = getLastPullAllOnlineAt;
+  window.buildFullBackupData = buildFullBackupData;
+  window.exportDataAsJSON = exportDataAsJSON;
+  window.parseBackupPreview = parseBackupPreview;
+  window.importDataFromJSON = importDataFromJSON;
+  window.restoreAllDataToServer = restoreAllDataToServer;
   window.restoreAttendanceFromBackup = function () {
     const backup = localStorage.getItem(KEYS.ATTENDANCE + '_backup');
     if (backup && backup !== '[]') {

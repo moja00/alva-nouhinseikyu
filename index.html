@@ -23,7 +23,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
 
-  <link rel="stylesheet" href="css/style.css?v=20261210_integrity_guard">
+  <link rel="stylesheet" href="css/style.css?v=20261210_full_backup">
   <link rel="stylesheet" href="css/print.css?v=20261118_print_pagebreak_fix" media="print">
 
   <!-- Firebase SDK -->
@@ -341,7 +341,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.10-integrity-guard</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.10-full-backup</span>
         </div>
       </div>
 
@@ -1657,14 +1657,14 @@
       </div>
       <div class="modal-body">
         <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: 16px;">
-          本アプリのデータはお使いのブラウザ内に安全に保存されています。別のパソコンへの移行やバックアップのためにファイルとして保存・復元できます。
+          伝票・商品/取引先/在庫マスタ・入荷ロット・シリアル台帳・発注書・経費・手動仕訳・月次締め・勤怠/給与・自社設定など、全業務データを1つのJSONファイルとしてまるごと保存・復元できます。
         </p>
 
         <div
           style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 16px; background: var(--bg-main);">
           <h4 style="font-size: 0.9rem; margin-bottom: 6px;">📥 バックアップのダウンロード</h4>
           <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 10px;">
-            自社情報やこれまでに作成した書類履歴をすべて1つのJSONファイルとして書き出します。
+            現在の全業務データ・各種台帳・設定・削除履歴までまるごと1つのJSONファイル（v3.0）として書き出します。
           </p>
           <button type="button" id="btnExportJSON" class="btn btn-primary btn-sm">
             JSONファイルを保存
@@ -1673,9 +1673,9 @@
 
         <div
           style="border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; background: var(--bg-main);">
-          <h4 style="font-size: 0.9rem; margin-bottom: 6px;">📤 バックアップから復元</h4>
+          <h4 style="font-size: 0.9rem; margin-bottom: 6px;">📤 バックアップから復元（ローカル＆クラウド）</h4>
           <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 10px;">
-            過去に保存したJSONファイルを読み込んで、自社情報や履歴を復元します。
+            保存したJSONファイルを読み込み、このブラウザとクラウド（Firestore）をバックアップ時点の状態へまるごと復元します。
           </p>
           <label class="btn btn-secondary btn-sm" style="cursor: pointer; margin: 0;">
             JSONファイルを選択して復元
@@ -5993,7 +5993,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.10-integrity-guard</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.10-full-backup</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -8762,7 +8762,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261210_integrity_guard"></script>
+  <script src="js/app.bundle.js?v=20261210_full_backup"></script>
 </body>
 
 </html>
