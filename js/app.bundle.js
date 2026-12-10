@@ -5415,11 +5415,11 @@ function loadIssuerProfile() {
       modified = true;
     }
 
-    // 印影画像がローカルにない場合、サーバーから非同期フェッチして復元（重複・逆同期なし）
+    // 印影画像がローカルにない場合、一括同期進行中・直近同期済みでなければサーバーから非同期フェッチして復元（重複なし）
     const justPulled = typeof _lastPullAllOnlineAt === 'number' && (Date.now() - _lastPullAllOnlineAt) < 15000;
     const hasToken = !!_memoryCachedToken || !!localStorage.getItem(CACHED_TOKEN_KEY);
-    if ((!profile.stampDataUrl || profile.stampDataUrl.trim() === '') && hasToken && !justPulled) {
-      fetchServerIssuerProfile().then(srv => {
+    if ((!profile.stampDataUrl || profile.stampDataUrl.trim() === '') && hasToken && !justPulled && !_pullAllInFlightPromise && !loadIssuerProfile._inflight) {
+      loadIssuerProfile._inflight = fetchServerIssuerProfile().then(srv => {
         if (srv && srv.stampDataUrl && srv.stampDataUrl.trim() !== '') {
           profile.stampDataUrl = srv.stampDataUrl;
           if (srv.showStamp !== undefined) profile.showStamp = srv.showStamp;
@@ -5429,7 +5429,9 @@ function loadIssuerProfile() {
             window.renderAll({ skipSave: true });
           }
         }
-      }).catch(() => { });
+      }).catch(() => { }).finally(() => {
+        loadIssuerProfile._inflight = null;
+      });
     }
 
     if (modified) {
@@ -6049,6 +6051,14 @@ function saveDocToHistory(doc) {
     const nowIso = new Date().toISOString();
     doc.updatedAt = nowIso;
 
+    // 伝票履歴側の fullDoc に自社プロファイルと同一の印鑑画像(約130KB)が重複保存されるのを防止（表示時に自社設定から自動補完）
+    const profileForSlim = loadIssuerProfile();
+    const profStamp = profileForSlim && profileForSlim.stampDataUrl ? String(profileForSlim.stampDataUrl).trim() : '';
+    let docForHistory = doc;
+    if (profStamp && doc && doc.issuer && String(doc.issuer.stampDataUrl || '').trim() === profStamp) {
+      docForHistory = { ...doc, issuer: { ...doc.issuer, stampDataUrl: '' } };
+    }
+
     const summaryItem = {
       id: doc.id,
       docType: doc.docType || 'invoice',
@@ -6080,7 +6090,7 @@ function saveDocToHistory(doc) {
       replacesDocNumber: doc.replacesDocNumber || '',
       replacesDocId: doc.replacesDocId || '',
       updatedAt: nowIso,
-      fullDoc: doc
+      fullDoc: docForHistory
     };
 
     if (existingIndex >= 0) {
@@ -7957,10 +7967,16 @@ function rescueMastersFromHistory() {
  */
 async function syncMastersWithServer(force = false) {
   try {
+    // 起動直後に一括同期が進行中なら完了を待機してから重複判定を行う
+    if (!force && _pullAllInFlightPromise) {
+      try { await _pullAllInFlightPromise; } catch (_) { }
+    }
     // 直近15秒以内に pullAllServerDataToLocal() が成功している場合、
-    // 取得済みの大容量データ（伝票・商品・取引先・経費・在庫）の二重ダウンロードをスキップし、補助設定のみ同期する
+    // 取得済みの大容量データの二重ダウンロードをスキップする（pull-allに補助設定も含まれていれば完全スキップ）
     if (!force && typeof _lastPullAllOnlineAt === 'number' && (Date.now() - _lastPullAllOnlineAt) < 15000) {
-      await syncAuxiliaryMastersWithServer();
+      if (!_lastPullAllHasAux) {
+        await syncAuxiliaryMastersWithServer();
+      }
       return true;
     }
 
@@ -8186,12 +8202,16 @@ async function syncMastersWithServer(force = false) {
 
 /**
  * pull-all に含まれない補助マスタ・給与設定・編集中の下書き伝票のみを同期
+ * （preFetched が渡された場合はネットワーク取得せず渡されたデータから反映）
  */
-async function syncAuxiliaryMastersWithServer() {
+async function syncAuxiliaryMastersWithServer(preFetched = null) {
+  const hasPre = preFetched && typeof preFetched === 'object';
   // 5. 勤怠社員情報（data/attendance_employee.json）の双方向同期
   try {
     const hadLocalEmp = !!localStorage.getItem(KEYS.ATTENDANCE_EMPLOYEE);
-    const serverEmp = await fetchServerAttendanceEmployee();
+    const serverEmp = (hasPre && preFetched.attendanceEmployee !== undefined)
+      ? preFetched.attendanceEmployee
+      : await fetchServerAttendanceEmployee();
     const localEmp = getAttendanceEmployee();
 
     let finalEmp = { empNo: '2', empName: '宮崎真輔' };
@@ -8216,7 +8236,9 @@ async function syncAuxiliaryMastersWithServer() {
   // 6. 給与明細レコード（data/payroll/payroll_records.json）の双方向同期
   try {
     const hadLocalPayRecords = !!localStorage.getItem(KEYS.PAYROLL_RECORDS);
-    const serverPayRecords = await fetchServerPayrollRecords();
+    const serverPayRecords = (hasPre && Array.isArray(preFetched.payrollRecords))
+      ? preFetched.payrollRecords
+      : await fetchServerPayrollRecords();
     const localPayRecords = getPayrollRecords();
 
     if (serverPayRecords && serverPayRecords.length > 0) {
@@ -8231,7 +8253,9 @@ async function syncAuxiliaryMastersWithServer() {
   // 7. 給与計算設定（data/payroll/payroll_settings.json）の双方向同期
   try {
     const hadLocalPaySettings = !!localStorage.getItem(KEYS.PAYROLL_SETTINGS);
-    const serverPaySettings = await fetchServerPayrollSettings();
+    const serverPaySettings = (hasPre && preFetched.payrollSettings !== undefined)
+      ? preFetched.payrollSettings
+      : await fetchServerPayrollSettings();
     const localPaySettings = getPayrollSettings();
 
     if (serverPaySettings && serverPaySettings.empNo) {
@@ -8246,7 +8270,9 @@ async function syncAuxiliaryMastersWithServer() {
   // 7-2. 前年所得・明細データ（data/payroll/previous_year_income.json）の双方向同期
   try {
     const hadLocalPrevIncome = !!localStorage.getItem(KEYS.PREVIOUS_YEAR_INCOME);
-    const serverPrevIncome = await fetchServerPreviousYearIncome();
+    const serverPrevIncome = (hasPre && preFetched.previousYearIncome !== undefined)
+      ? preFetched.previousYearIncome
+      : await fetchServerPreviousYearIncome();
     const localPrevIncome = getPreviousYearIncome();
 
     if (serverPrevIncome && serverPrevIncome.targetYear) {
@@ -8261,7 +8287,9 @@ async function syncAuxiliaryMastersWithServer() {
   // 9. アクティブ伝票（data/invoices/active_doc.json）の同期
   try {
     const hadLocalActiveDoc = !!localStorage.getItem(KEYS.ACTIVE_DOC);
-    const serverActiveDoc = await fetchServerActiveDoc();
+    const serverActiveDoc = (hasPre && 'activeDoc' in preFetched)
+      ? preFetched.activeDoc
+      : await fetchServerActiveDoc();
     const localActiveDoc = loadActiveDoc();
 
     const isValidServerDoc = serverActiveDoc && typeof serverActiveDoc === 'object' && (serverActiveDoc.id || serverActiveDoc.docNumber || Array.isArray(serverActiveDoc.items));
@@ -9360,25 +9388,28 @@ function mergeInventoryServerAndLocal(serverList, localList) {
 /**
  * サーバーから在庫マスタを取得（クラウドを唯一の真実として完全同期）
  */
-async function fetchServerInventory() {
+async function fetchServerInventory(preFetched = null) {
   try {
-    const res = await apiFetch('inventory', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) {
-        // ローカルの既存データを取得
-        const rawLocal = localStorage.getItem(KEYS.INVENTORY);
-        let localList = [];
-        try {
-          localList = rawLocal ? JSON.parse(rawLocal) : [];
-        } catch (e) { localList = []; }
-
-        // サーバー（Firestore）の現在庫数・確定原価を100%維持しながら、未同期の手動出庫ログのみ安全にマージ
-        const merged = mergeInventoryServerAndLocal(data, localList);
-        localStorageSetItemOnly(KEYS.INVENTORY, JSON.stringify(merged));
-        console.log(`[在庫マスタ同期完了] 全 ${merged.length} 品目をクラウド（Firestore）から完全同期しました`);
-        return merged;
+    let data = Array.isArray(preFetched) ? preFetched : null;
+    if (!data) {
+      const res = await apiFetch('inventory', { cache: 'no-store' });
+      if (res.ok) {
+        data = await res.json();
       }
+    }
+    if (Array.isArray(data) && data.length > 0) {
+      // ローカルの既存データを取得
+      const rawLocal = localStorage.getItem(KEYS.INVENTORY);
+      let localList = [];
+      try {
+        localList = rawLocal ? JSON.parse(rawLocal) : [];
+      } catch (e) { localList = []; }
+
+      // サーバー（Firestore）の現在庫数・確定原価を100%維持しながら、未同期の手動出庫ログのみ安全にマージ
+      const merged = mergeInventoryServerAndLocal(data, localList);
+      localStorageSetItemOnly(KEYS.INVENTORY, JSON.stringify(merged));
+      console.log(`[在庫マスタ同期完了] 全 ${merged.length} 品目をクラウド（Firestore）から完全同期しました`);
+      return merged;
     }
   } catch (e) {
     console.warn('サーバーからの在庫マスタ取得スキップ:', e);
@@ -9404,15 +9435,18 @@ async function saveServerInventory(inventoryList) {
 /**
  * サーバーから仕入マッピング辞書を取得
  */
-async function fetchServerPurchaseMappings() {
+async function fetchServerPurchaseMappings(preFetched = null) {
   try {
-    const res = await apiFetch('purchase-mappings');
-    if (res.ok) {
-      const data = await res.json();
-      if (data && typeof data === 'object') {
-        localStorageSetItemOnly(KEYS.PURCHASE_MAPPINGS, JSON.stringify(data));
-        return data;
+    let data = (preFetched && typeof preFetched === 'object') ? preFetched : null;
+    if (!data) {
+      const res = await apiFetch('purchase-mappings');
+      if (res.ok) {
+        data = await res.json();
       }
+    }
+    if (data && typeof data === 'object') {
+      localStorageSetItemOnly(KEYS.PURCHASE_MAPPINGS, JSON.stringify(data));
+      return data;
     }
   } catch (e) {
     console.warn('サーバーからの仕入マッピング取得スキップ:', e);
@@ -9439,6 +9473,9 @@ async function saveServerPurchaseMappings(mappings) {
  * 起動時にサーバーと在庫データ（マスタ・仕入マッピング・入荷ロット・シリアル台帳）を完全同期
  */
 async function initInventoryFromServer(force = false) {
+  if (!force && _pullAllInFlightPromise) {
+    try { await _pullAllInFlightPromise; } catch (_) { }
+  }
   // 直近15秒以内に pullAllServerDataToLocal() が在庫系を同期済みなら二重取得をスキップ
   if (!force && typeof _lastPullAllOnlineAt === 'number' && (Date.now() - _lastPullAllOnlineAt) < 15000) {
     if (!localStorage.getItem(KEYS.PURCHASE_MAPPINGS)) {
@@ -10827,6 +10864,7 @@ async function pushAllLocalDataToServer() {
 let _pullAllInFlightPromise = null;
 let _lastPullAllOnlineAt = 0;
 let _lastPullAllOnlineResult = null;
+let _lastPullAllHasAux = false;
 
 /**
  * サーバーから全データを一括取得してローカルストレージへ即時反映
@@ -10970,11 +11008,32 @@ async function pullAllServerDataToLocal(force = false) {
         const cleanNonStock = Array.from(new Set(data.nonStockCategories.map(c => String(c || '').trim()).filter(Boolean)));
         localStorageSetItemOnly(KEYS.NON_STOCK_CATEGORIES, JSON.stringify(cleanNonStock));
       }
-      await Promise.all([
-        syncInventoryLotsWithServer(),
-        syncInventorySerialsWithServer(),
-        fetchServerInventory()
-      ]);
+
+      // pull-all に在庫・発注・給与・社員・編集伝票が含まれていれば追加通信なしで即反映（未含の場合は従来APIへフォールバック）
+      const syncTasks = [
+        syncInventoryLotsWithServer(Array.isArray(data.inventoryLots) ? data.inventoryLots : null),
+        syncInventorySerialsWithServer(Array.isArray(data.inventorySerials) ? data.inventorySerials : null),
+        fetchServerInventory(Array.isArray(data.inventory) ? data.inventory : null)
+      ];
+      if (Array.isArray(data.purchaseOrders)) {
+        syncTasks.push(syncPurchaseOrdersWithServer(data.purchaseOrders));
+      }
+      if (data.purchaseMappings && typeof data.purchaseMappings === 'object') {
+        syncTasks.push(fetchServerPurchaseMappings(data.purchaseMappings));
+      }
+      const hasAuxInPull = (
+        data.attendanceEmployee !== undefined ||
+        Array.isArray(data.payrollRecords) ||
+        data.payrollSettings !== undefined ||
+        data.previousYearIncome !== undefined ||
+        'activeDoc' in data
+      );
+      if (hasAuxInPull) {
+        syncTasks.push(syncAuxiliaryMastersWithServer(data));
+      }
+      await Promise.all(syncTasks);
+      _lastPullAllHasAux = hasAuxInPull;
+
       if (typeof syncInventoryStockFromIssuedDocs === 'function') syncInventoryStockFromIssuedDocs(false);
       if (typeof syncInventoryStockFromSerials === 'function') syncInventoryStockFromSerials();
 
@@ -11215,9 +11274,9 @@ async function fetchServerInventoryLots() {
   }
   return null;
 }
-async function syncInventoryLotsWithServer() {
+async function syncInventoryLotsWithServer(preFetched = null) {
   try {
-    const serverLots = await fetchServerInventoryLots();
+    const serverLots = Array.isArray(preFetched) ? preFetched : await fetchServerInventoryLots();
     const localLots = getInventoryLotList();
 
     if (serverLots && Array.isArray(serverLots)) {
@@ -11372,9 +11431,9 @@ async function saveServerPurchaseOrders(poData) {
     console.warn('サーバーへの発注書保存失敗:', e);
   }
 }
-async function syncPurchaseOrdersWithServer() {
+async function syncPurchaseOrdersWithServer(preFetched = null) {
   try {
-    const serverList = await fetchServerPurchaseOrders();
+    const serverList = Array.isArray(preFetched) ? preFetched : await fetchServerPurchaseOrders();
     const localList = getPurchaseOrderList();
     const deleted = getDeletedPurchaseOrderIds();
 
@@ -13766,9 +13825,9 @@ async function fetchServerInventorySerials() {
   }
   return null;
 }
-async function syncInventorySerialsWithServer() {
+async function syncInventorySerialsWithServer(preFetched = null) {
   try {
-    const serverSerials = await fetchServerInventorySerials();
+    const serverSerials = Array.isArray(preFetched) ? preFetched : await fetchServerInventorySerials();
 
     if (serverSerials && Array.isArray(serverSerials)) {
       const deletedSerials = getDeletedSerialNumbers();
@@ -16975,8 +17034,8 @@ function initApp() {
 
   async function triggerEventDrivenSync(reason = 'user_action') {
     const now = Date.now();
-    // 連続操作時の過剰リクエスト防止（直前同期から4秒以内の重複はスキップ）
-    if (_isSyncingEvent || (now - _lastEventSyncTime < 4000)) return;
+    // 連続操作・起動直後の過剰リクエスト防止（直前同期から8秒以内の重複はスキップ）
+    if (_isSyncingEvent || (now - _lastEventSyncTime < 8000)) return;
     // ユーザーがモーダルで入力編集中なら再描画による入力破断を防止するためスキップ
     const isModalOpen = document.querySelector('.modal.active') || document.querySelector('[id$="Modal"][style*="display: block"]');
     if (isModalOpen) return;
@@ -44766,13 +44825,26 @@ function setupFirebaseAuth() {
   }
 }
 
-// アプリ起動
+// アプリ起動（バックグラウンド一括同期を先行発火しつつ、ローカルキャッシュで即時描画してUIブロックをゼロ化）
 async function bootstrapApp() {
   setupFirebaseAuth();
-  if (typeof pullAllServerDataToLocal === 'function') {
-    try { await pullAllServerDataToLocal(); } catch (e) { }
-  }
+  const bgPullPromise = (typeof pullAllServerDataToLocal === 'function')
+    ? pullAllServerDataToLocal()
+    : null;
   initApp();
+  if (bgPullPromise) {
+    bgPullPromise.then(res => {
+      if (res && res.success && !res.offline) {
+        console.log('[Startup Sync] バックグラウンド一括同期完了、アクティブ画面を再描画します:', currentAppView);
+        if (typeof updateClientMasterDatalist === 'function') updateClientMasterDatalist();
+        if (typeof updateAttendanceUI === 'function') updateAttendanceUI();
+        if (typeof populateExpenseInventoryDropdown === 'function') populateExpenseInventoryDropdown();
+        if (typeof refreshCurrentViewUI === 'function') refreshCurrentViewUI();
+      }
+    }).catch(e => {
+      console.warn('[Startup Sync] Background pull warning:', e);
+    });
+  }
 }
 
 if (document.readyState === 'loading') {

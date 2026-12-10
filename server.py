@@ -8,6 +8,7 @@ APIキーは .env または環境変数から読み込まれ、クライアン�
 import os
 import re
 import json
+import gzip
 import base64
 import urllib.request
 import urllib.error
@@ -18,6 +19,7 @@ import threading
 import sys
 import uuid
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 PORT = int(os.environ.get("PORT", 3000))
@@ -1261,18 +1263,80 @@ def save_json_file_with_backup(filepath, data, backup_prefix="backup"):
 
 
 
+def strip_redundant_stamp_from_invoices(invoices, issuer_profile=None):
+    """伝票履歴(fullDoc.issuer.stampDataUrl)に重複埋め込みされた自社印鑑画像(約130KB)をレスポンス時のみ安全に省略する。
+    ※ クライアント側で空の場合は settings/issuer の印鑑から自動補完される。別デザインの印鑑は保持する。"""
+    if not isinstance(invoices, list):
+        return invoices
+    profile_stamp = ''
+    if isinstance(issuer_profile, dict):
+        profile_stamp = str(issuer_profile.get('stampDataUrl') or '').strip()
+    if not profile_stamp:
+        return invoices
+
+    slim_list = []
+    for inv in invoices:
+        if not isinstance(inv, dict):
+            slim_list.append(inv)
+            continue
+        fd = inv.get('fullDoc')
+        if isinstance(fd, dict) and isinstance(fd.get('issuer'), dict):
+            fd_stamp = str(fd['issuer'].get('stampDataUrl') or '').strip()
+            if fd_stamp and fd_stamp == profile_stamp:
+                inv_copy = dict(inv)
+                fd_copy = dict(fd)
+                issuer_copy = dict(fd['issuer'])
+                issuer_copy['stampDataUrl'] = ''
+                fd_copy['issuer'] = issuer_copy
+                inv_copy['fullDoc'] = fd_copy
+                slim_list.append(inv_copy)
+                continue
+        slim_list.append(inv)
+    return slim_list
+
+
 class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
+        self._custom_cache_control = None
         super().__init__(*args, directory=BASE_DIR, **kwargs)
 
     def end_headers(self):
-        # キャッシュ無効化ヘッダーを付与
-        self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
-        self.send_header('Pragma', 'no-cache')
-        self.send_header('Expires', '0')
+        cache_header = getattr(self, '_custom_cache_control', None)
+        if cache_header:
+            self.send_header('Cache-Control', cache_header)
+        else:
+            # デフォルトはキャッシュ無効化（HTML・APIデータ）
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_header('Pragma', 'no-cache')
+            self.send_header('Expires', '0')
         super().end_headers()
 
+    def _accepts_gzip(self):
+        ae = self.headers.get('Accept-Encoding', '') or ''
+        return 'gzip' in ae.lower()
+
+    def _send_compressed_bytes(self, status_code, content_type, raw_bytes, cache_control=None):
+        self._custom_cache_control = cache_control
+        use_gzip = self._accepts_gzip() and len(raw_bytes) >= 1024
+        payload = gzip.compress(raw_bytes, compresslevel=5) if use_gzip else raw_bytes
+        self.send_response(status_code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Vary', 'Accept-Encoding')
+        if use_gzip:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _send_json_response(self, data, status_code=200, default_fn=None):
+        if default_fn is not None:
+            json_str = json.dumps(data, ensure_ascii=False, default=default_fn)
+        else:
+            json_str = json.dumps(data, ensure_ascii=False, default=str)
+        self._send_compressed_bytes(status_code, 'application/json; charset=utf-8', json_str.encode('utf-8'))
+
     def do_OPTIONS(self):
+        self._custom_cache_control = None
         self.send_response(204)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
@@ -1280,6 +1344,7 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        self._custom_cache_control = None
         parsed_url = urllib.parse.urlparse(self.path)
         if 'api.php' in parsed_url.path:
             qs = urllib.parse.parse_qs(parsed_url.query)
@@ -1301,16 +1366,13 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
             ai_client = get_genai_client()
             has_client = ai_client is not None
             rate_info = get_rate_limit_status()
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
             res_data = {
                 "hasGeminiKey": has_client,
                 "model": "gemini-2.5-flash",
                 "rateLimit": rate_info,
                 "message": f"Vertex AI (gemini-2.5-flash) 有効（本日残り {rate_info['dailyRemaining']}回/安全モード）" if has_client else "Vertex AI 未認証 (ADCまたはgoogle-genaiの環境を確認してください)"
             }
-            self.wfile.write(json.dumps(res_data, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(res_data)
             return
 
         if clean_path.startswith('/api/receipt/'):
@@ -1363,126 +1425,79 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 return
         # 商品マスタ取得API
         if self.path == '/api/master/items':
-            items = get_fs_collection('items', DEFAULT_ITEMS)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(items, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('items', DEFAULT_ITEMS))
             return
 
         # 取引先マスタ取得API
         if self.path == '/api/master/clients':
-            clients = get_fs_collection('clients', DEFAULT_CLIENTS)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(clients, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('clients', DEFAULT_CLIENTS))
             return
 
         # 自社プロファイル・振込先情報 取得API
         if self.path == '/api/issuer':
-            issuer_data = get_fs_document('settings', 'issuer', DEFAULT_ISSUER)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(issuer_data, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_document('settings', 'issuer', DEFAULT_ISSUER))
             return
 
         # 勤怠打刻データ取得API
         if self.path == '/api/attendance':
-            att_data = get_fs_collection('attendance', DEFAULT_ATTENDANCE)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(att_data, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('attendance', DEFAULT_ATTENDANCE))
             return
 
         # 勤怠社員情報取得API
         if self.path == '/api/attendance/employee':
-            emp_data = get_fs_document('settings', 'attendance_employee', DEFAULT_ATTENDANCE_EMPLOYEE)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(emp_data, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_document('settings', 'attendance_employee', DEFAULT_ATTENDANCE_EMPLOYEE))
             return
 
         # 在庫マスタ取得API
         if self.path == '/api/inventory':
-            inv_data = get_fs_collection('inventory', DEFAULT_INVENTORY)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(inv_data, ensure_ascii=False, default=str).encode('utf-8'))
+            self._send_json_response(get_fs_collection('inventory', DEFAULT_INVENTORY), default_fn=str)
             return
 
         # 在庫ロット一覧取得API
         if self.path == '/api/inventory-lots':
-            lots_data = get_fs_collection('inventory_lots', [])
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(lots_data, ensure_ascii=False, default=str).encode('utf-8'))
+            self._send_json_response(get_fs_collection('inventory_lots', []), default_fn=str)
             return
 
         # 発注書（注文書/PO）一覧取得API
         if self.path == '/api/purchase-orders':
-            po_data = get_fs_collection('purchase_orders', [])
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(po_data, ensure_ascii=False, default=str).encode('utf-8'))
+            self._send_json_response(get_fs_collection('purchase_orders', []), default_fn=str)
             return
 
         # シリアル番号台帳一覧取得API
         if self.path == '/api/inventory-serials':
-            serials_data = get_fs_collection('inventory_serials', [])
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(serials_data, ensure_ascii=False, default=str).encode('utf-8'))
+            self._send_json_response(get_fs_collection('inventory_serials', []), default_fn=str)
             return
 
         # 仕入名目マッピング取得API
         if self.path == '/api/purchase-mappings':
-            mappings = get_fs_document('settings', 'purchase_mappings', DEFAULT_PURCHASE_MAPPINGS)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(mappings, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_document('settings', 'purchase_mappings', DEFAULT_PURCHASE_MAPPINGS))
             return
 
         # 給与明細レコード一覧取得API
         if self.path == '/api/payroll/records':
-            pay_records = get_fs_collection('payroll_records', DEFAULT_PAYROLL_RECORDS)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(pay_records, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('payroll_records', DEFAULT_PAYROLL_RECORDS))
             return
 
         # 給与計算設定取得API
         if self.path == '/api/payroll/settings':
-            pay_settings = get_fs_document('settings', 'payroll_settings', DEFAULT_PAYROLL_SETTINGS)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(pay_settings, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_document('settings', 'payroll_settings', DEFAULT_PAYROLL_SETTINGS))
             return
 
         # 前年所得・明細データ取得API
         if self.path == '/api/payroll/previous-year':
-            prev_income = get_fs_document('settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(prev_income, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_document('settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME))
             return
 
         # 請求書履歴一覧取得API
         if self.path == '/api/invoices/history':
             maybe_cleanup_expired_trash()
-            invoices = get_fs_collection('invoices', [])
-            del_doc = get_fs_document('settings', 'deleted_invoices', {'ids': []})
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                f_inv = pool.submit(get_fs_collection, 'invoices', [])
+                f_del = pool.submit(get_fs_document, 'settings', 'deleted_invoices', {'ids': []})
+                f_iss = pool.submit(get_fs_document, 'settings', 'issuer', DEFAULT_ISSUER)
+                invoices = f_inv.result()
+                del_doc = f_del.result()
+                issuer_prof = f_iss.result()
             deleted_ids = set(del_doc.get('ids', [])) if isinstance(del_doc, dict) else set()
 
             # 削除済みでない有効伝票のみ抽出
@@ -1500,10 +1515,8 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                     else:
                         valid_invoices.append({"id": d_clean, "_deleted": True})
 
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(valid_invoices, ensure_ascii=False).encode('utf-8'))
+            valid_invoices = strip_redundant_stamp_from_invoices(valid_invoices, issuer_prof)
+            self._send_json_response(valid_invoices)
             return
 
         # アクティブ編集伝票取得API
@@ -1516,46 +1529,27 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 deleted_ids = set(del_doc.get('ids', [])) if isinstance(del_doc, dict) else set()
                 if act_id in deleted_ids or active_doc.get('_deleted'):
                     active_doc = None
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(active_doc, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(active_doc)
             return
 
         # 経費・仕訳データ一覧取得API
         if self.path == '/api/expenses':
-            expenses = get_fs_collection('expenses', [])
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(expenses, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('expenses', []))
             return
 
         # 勘定科目マスタ取得API
         if self.path == '/api/account_master':
-            items = get_fs_collection('account_master', [])
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(items, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('account_master', []))
             return
 
         # 振替伝票（手動仕訳）取得API
         if self.path == '/api/manual_journals':
-            journals = get_fs_collection('manual_journals', [])
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(journals, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_collection('manual_journals', []))
             return
 
         # 会計年度・期首残高設定取得API
         if self.path == '/api/fiscal_settings':
-            settings = get_fs_document('settings', 'fiscal_settings', {})
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(settings, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(get_fs_document('settings', 'fiscal_settings', {}))
             return
 
         # 商品カテゴリ・非在庫カテゴリ設定取得API
@@ -1564,40 +1558,113 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 'itemCategories': [],
                 'nonStockCategories': []
             })
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(cat_data, ensure_ascii=False).encode('utf-8'))
+            self._send_json_response(cat_data)
             return
 
-        # 一括同期 (Pull)
+        # 一括同期 (Pull) - Firestore並列読込・重複印鑑除去・gzip圧縮で高速返却
         if self.path == '/api/sync/pull-all':
-            del_expense_ids = list(get_deleted_fs_ids('expenses'))
-            del_item_ids = list(get_deleted_fs_ids('items'))
-            del_inventory_ids = list(get_deleted_fs_ids('inventory'))
-            cat_doc = get_fs_document('settings', 'item_categories', {})
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                f_del_exp = pool.submit(get_deleted_fs_ids, 'expenses')
+                f_del_item = pool.submit(get_deleted_fs_ids, 'items')
+                f_del_inv = pool.submit(get_deleted_fs_ids, 'inventory')
+                f_del_invoices = pool.submit(get_fs_document, 'settings', 'deleted_invoices', {'ids': []})
+                f_cats = pool.submit(get_fs_document, 'settings', 'item_categories', {})
+                f_items = pool.submit(get_fs_collection, 'items', [])
+                f_clients = pool.submit(get_fs_collection, 'clients', [])
+                f_issuer = pool.submit(get_fs_document, 'settings', 'issuer', {})
+                f_expenses = pool.submit(get_fs_collection, 'expenses', [])
+                f_invoices = pool.submit(get_fs_collection, 'invoices', [])
+                f_attendance = pool.submit(get_fs_collection, 'attendance', [])
+                f_account_master = pool.submit(get_fs_collection, 'account_master', [])
+                f_manual_journals = pool.submit(get_fs_collection, 'manual_journals', [])
+                f_fiscal = pool.submit(get_fs_document, 'settings', 'fiscal_settings', {})
+                # 追加統合データ（起動時の追加HTTP往復を完全削減）
+                f_inventory = pool.submit(get_fs_collection, 'inventory', DEFAULT_INVENTORY)
+                f_lots = pool.submit(get_fs_collection, 'inventory_lots', [])
+                f_serials = pool.submit(get_fs_collection, 'inventory_serials', [])
+                f_po = pool.submit(get_fs_collection, 'purchase_orders', [])
+                f_pmap = pool.submit(get_fs_document, 'settings', 'purchase_mappings', DEFAULT_PURCHASE_MAPPINGS)
+                f_att_emp = pool.submit(get_fs_document, 'settings', 'attendance_employee', DEFAULT_ATTENDANCE_EMPLOYEE)
+                f_pay_rec = pool.submit(get_fs_collection, 'payroll_records', DEFAULT_PAYROLL_RECORDS)
+                f_pay_set = pool.submit(get_fs_document, 'settings', 'payroll_settings', DEFAULT_PAYROLL_SETTINGS)
+                f_prev_inc = pool.submit(get_fs_document, 'settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME)
+                f_active_doc = pool.submit(get_fs_document, 'settings', 'active_doc', None)
 
-            data = {
-                'masterItems': get_fs_collection('items', []),
-                'deletedItemIds': del_item_ids,
-                'deletedInventoryIds': del_inventory_ids,
-                'masterClients': get_fs_collection('clients', []),
-                'issuerProfile': get_fs_document('settings', 'issuer', {}),
-                'expenses': get_fs_collection('expenses', []),
-                'deletedExpenseIds': del_expense_ids,
-                'invoicesHistory': get_fs_collection('invoices', []),
-                'attendance': get_fs_collection('attendance', []),
-                'accountMaster': get_fs_collection('account_master', []),
-                'manualJournals': get_fs_collection('manual_journals', []),
-                'fiscalSettings': get_fs_document('settings', 'fiscal_settings', {}),
-                'itemCategories': cat_doc.get('itemCategories', []),
-                'nonStockCategories': cat_doc.get('nonStockCategories', [])
-            }
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
+                del_expense_ids = list(f_del_exp.result())
+                del_item_ids = list(f_del_item.result())
+                del_inventory_ids = list(f_del_inv.result())
+                del_inv_doc = f_del_invoices.result()
+                del_invoice_ids = set(del_inv_doc.get('ids', [])) if isinstance(del_inv_doc, dict) else set()
+                cat_doc = f_cats.result()
+                issuer_profile = f_issuer.result()
+                invoices_raw = f_invoices.result()
+                active_doc = f_active_doc.result()
+                if isinstance(active_doc, dict):
+                    act_id = str(active_doc.get('id', '')).strip()
+                    if act_id in del_invoice_ids or active_doc.get('_deleted'):
+                        active_doc = None
+
+                data = {
+                    'masterItems': f_items.result(),
+                    'deletedItemIds': del_item_ids,
+                    'deletedInventoryIds': del_inventory_ids,
+                    'deletedInvoiceIds': list(del_invoice_ids),
+                    'masterClients': f_clients.result(),
+                    'issuerProfile': issuer_profile,
+                    'expenses': f_expenses.result(),
+                    'deletedExpenseIds': del_expense_ids,
+                    'invoicesHistory': strip_redundant_stamp_from_invoices(invoices_raw, issuer_profile),
+                    'attendance': f_attendance.result(),
+                    'attendanceEmployee': f_att_emp.result(),
+                    'accountMaster': f_account_master.result(),
+                    'manualJournals': f_manual_journals.result(),
+                    'fiscalSettings': f_fiscal.result(),
+                    'itemCategories': cat_doc.get('itemCategories', []),
+                    'nonStockCategories': cat_doc.get('nonStockCategories', []),
+                    'inventory': f_inventory.result(),
+                    'inventoryLots': f_lots.result(),
+                    'inventorySerials': f_serials.result(),
+                    'purchaseOrders': f_po.result(),
+                    'purchaseMappings': f_pmap.result(),
+                    'payrollRecords': f_pay_rec.result(),
+                    'payrollSettings': f_pay_set.result(),
+                    'previousYearIncome': f_prev_inc.result(),
+                    'activeDoc': active_doc
+                }
+            self._send_json_response(data)
             return
+
+        # 静的アセット（HTML / JS / CSS / JSON / SVG）の gzip 圧縮配信 ＆ ?v= 付きアセットのキャッシュ制御
+        if not clean_path.startswith('/api/'):
+            target_path = self.translate_path(clean_path)
+            if os.path.isdir(target_path):
+                for idx_name in ('index.html', 'index.htm'):
+                    idx_candidate = os.path.join(target_path, idx_name)
+                    if os.path.isfile(idx_candidate):
+                        target_path = idx_candidate
+                        break
+            if os.path.isfile(target_path):
+                ext = os.path.splitext(target_path)[1].lower()
+                mime_map = {
+                    '.html': 'text/html; charset=utf-8',
+                    '.htm': 'text/html; charset=utf-8',
+                    '.js': 'application/javascript; charset=utf-8',
+                    '.mjs': 'application/javascript; charset=utf-8',
+                    '.css': 'text/css; charset=utf-8',
+                    '.json': 'application/json; charset=utf-8',
+                    '.svg': 'image/svg+xml; charset=utf-8'
+                }
+                if ext in mime_map:
+                    try:
+                        with open(target_path, 'rb') as sf:
+                            raw_bytes = sf.read()
+                        has_version_qs = bool(parsed_url.query and 'v=' in parsed_url.query)
+                        # HTML は常に最新、バージョン付きJS/CSSは長期キャッシュ可能
+                        cache_policy = 'public, max-age=604800' if (ext in ('.js', '.mjs', '.css') and has_version_qs) else None
+                        self._send_compressed_bytes(200, mime_map[ext], raw_bytes, cache_control=cache_policy)
+                        return
+                    except Exception as static_err:
+                        print(f"[Static] Serve error for {target_path}: {static_err}")
 
         return super().do_GET()
 

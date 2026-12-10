@@ -1079,8 +1079,8 @@ function initApp() {
 
   async function triggerEventDrivenSync(reason = 'user_action') {
     const now = Date.now();
-    // 連続操作時の過剰リクエスト防止（直前同期から4秒以内の重複はスキップ）
-    if (_isSyncingEvent || (now - _lastEventSyncTime < 4000)) return;
+    // 連続操作・起動直後の過剰リクエスト防止（直前同期から8秒以内の重複はスキップ）
+    if (_isSyncingEvent || (now - _lastEventSyncTime < 8000)) return;
     // ユーザーがモーダルで入力編集中なら再描画による入力破断を防止するためスキップ
     const isModalOpen = document.querySelector('.modal.active') || document.querySelector('[id$="Modal"][style*="display: block"]');
     if (isModalOpen) return;
@@ -28870,13 +28870,26 @@ function setupFirebaseAuth() {
   }
 }
 
-// アプリ起動
+// アプリ起動（バックグラウンド一括同期を先行発火しつつ、ローカルキャッシュで即時描画してUIブロックをゼロ化）
 async function bootstrapApp() {
   setupFirebaseAuth();
-  if (typeof pullAllServerDataToLocal === 'function') {
-    try { await pullAllServerDataToLocal(); } catch (e) { }
-  }
+  const bgPullPromise = (typeof pullAllServerDataToLocal === 'function')
+    ? pullAllServerDataToLocal()
+    : null;
   initApp();
+  if (bgPullPromise) {
+    bgPullPromise.then(res => {
+      if (res && res.success && !res.offline) {
+        console.log('[Startup Sync] バックグラウンド一括同期完了、アクティブ画面を再描画します:', currentAppView);
+        if (typeof updateClientMasterDatalist === 'function') updateClientMasterDatalist();
+        if (typeof updateAttendanceUI === 'function') updateAttendanceUI();
+        if (typeof populateExpenseInventoryDropdown === 'function') populateExpenseInventoryDropdown();
+        if (typeof refreshCurrentViewUI === 'function') refreshCurrentViewUI();
+      }
+    }).catch(e => {
+      console.warn('[Startup Sync] Background pull warning:', e);
+    });
+  }
 }
 
 if (document.readyState === 'loading') {
