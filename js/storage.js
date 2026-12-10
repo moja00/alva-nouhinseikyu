@@ -1556,7 +1556,7 @@ export function expandBundleSerialAssignment(rawEntries, item, serialsList = nul
  * 1. 画面上の手入力シリアルと内部引き当てデータ(assignedSerials)の乖離を全伝票で自動同期
  * 2. 台帳上でデモ機（status === 'demo'）と登録された個体が通常の販売伝票へ誤混入していた場合に自動除外
  */
-export function sanitizeDocSerialsConsistency(doc) {
+export function sanitizeDocSerialsConsistency(doc, preloadedCtx = null) {
   if (!doc) return false;
   let updated = false;
 
@@ -1568,14 +1568,21 @@ export function sanitizeDocSerialsConsistency(doc) {
     ? doc.items
     : (doc.fullDoc && Array.isArray(doc.fullDoc.items) ? doc.fullDoc.items : []);
 
-  const allSerials = getInventorySerialList();
-  const allLots = getInventoryLotList();
-  const serialByUpper = new Map();
-  allSerials.forEach(s => {
-    if (s && s.serialNumber) {
-      serialByUpper.set(String(s.serialNumber).trim().toUpperCase(), s);
-    }
-  });
+  // 明細に手入力シリアルも assignedSerials も存在しない伝票は即スキップ
+  const hasAnySerialField = items.some(it => it && ((it.serialNumber && String(it.serialNumber).trim()) || (Array.isArray(it.assignedSerials) && it.assignedSerials.length > 0)));
+  if (!hasAnySerialField) return false;
+
+  const allSerials = (preloadedCtx && preloadedCtx.allSerials) ? preloadedCtx.allSerials : getInventorySerialList();
+  const allLots = (preloadedCtx && preloadedCtx.allLots) ? preloadedCtx.allLots : getInventoryLotList();
+  let serialByUpper = preloadedCtx && preloadedCtx.serialByUpper;
+  if (!serialByUpper) {
+    serialByUpper = new Map();
+    allSerials.forEach(s => {
+      if (s && s.serialNumber) {
+        serialByUpper.set(String(s.serialNumber).trim().toUpperCase(), s);
+      }
+    });
+  }
 
   items.forEach(it => {
     if (!it) return;
@@ -1633,6 +1640,10 @@ export function sanitizeDocSerialsConsistency(doc) {
   return updated;
 }
 
+let _lastHistoryRawForSanitize = null;
+let _lastSerialsRawForSanitize = null;
+let _lastLotsRawForSanitize = null;
+
 /**
  * 書類履歴一覧を取得
  */
@@ -1643,23 +1654,50 @@ export function getHistoryList(includeSuperseded = false) {
     let list = JSON.parse(raw);
     if (!Array.isArray(list)) return [];
 
-    // スプレッダーの品名統一 & 全伝票シリアル・原価整合性の自動サニタイズ
-    let anyUpdated = false;
-    list.forEach(docItem => {
-      if (docItem.fullDoc) {
-        if (unifyMechanicalSpreaderDocItems(docItem.fullDoc)) anyUpdated = true;
-        if (sanitizeDocSerialsConsistency(docItem.fullDoc)) anyUpdated = true;
-      }
-      if (unifyMechanicalSpreaderDocItems(docItem)) anyUpdated = true;
-      if (sanitizeDocSerialsConsistency(docItem)) anyUpdated = true;
-    });
+    // 前回と同じ履歴・シリアル・ロット文字列であれば高コストな全件サニタイズループをスキップ
+    const serialsRaw = localStorage.getItem(KEYS.INVENTORY_SERIALS) || '';
+    const lotsRaw = localStorage.getItem(KEYS.INVENTORY_LOTS) || '';
+    const needsSanitize = (
+      raw !== _lastHistoryRawForSanitize ||
+      serialsRaw !== _lastSerialsRawForSanitize ||
+      lotsRaw !== _lastLotsRawForSanitize
+    );
 
-    if (anyUpdated) {
-      try {
-        localStorageSetItemOnly(KEYS.HISTORY, JSON.stringify(list));
-      } catch (e) {
-        console.warn('Failed to update synced history to localStorage:', e);
+    if (needsSanitize) {
+      const allSerials = getInventorySerialList();
+      const allLots = getInventoryLotList();
+      const serialByUpper = new Map();
+      allSerials.forEach(s => {
+        if (s && s.serialNumber) {
+          serialByUpper.set(String(s.serialNumber).trim().toUpperCase(), s);
+        }
+      });
+      const preloadedCtx = { allSerials, allLots, serialByUpper };
+
+      // スプレッダーの品名統一 & 全伝票シリアル・原価整合性の自動サニタイズ
+      let anyUpdated = false;
+      list.forEach(docItem => {
+        if (docItem.fullDoc) {
+          if (unifyMechanicalSpreaderDocItems(docItem.fullDoc)) anyUpdated = true;
+          if (sanitizeDocSerialsConsistency(docItem.fullDoc, preloadedCtx)) anyUpdated = true;
+        }
+        if (unifyMechanicalSpreaderDocItems(docItem)) anyUpdated = true;
+        if (sanitizeDocSerialsConsistency(docItem, preloadedCtx)) anyUpdated = true;
+      });
+
+      if (anyUpdated) {
+        try {
+          const updatedRaw = JSON.stringify(list);
+          localStorageSetItemOnly(KEYS.HISTORY, updatedRaw);
+          _lastHistoryRawForSanitize = updatedRaw;
+        } catch (e) {
+          console.warn('Failed to update synced history to localStorage:', e);
+        }
+      } else {
+        _lastHistoryRawForSanitize = raw;
       }
+      _lastSerialsRawForSanitize = serialsRaw;
+      _lastLotsRawForSanitize = lotsRaw;
     }
 
     // 訂正前の元伝票(superseded)は、一覧表示では除外しスッキリ表示（訂正後伝票から参照可能）
@@ -6788,6 +6826,10 @@ let _lastPullAllOnlineAt = 0;
 let _lastPullAllOnlineResult = null;
 let _lastPullAllHasAux = false;
 
+export function getLastPullAllOnlineAt() {
+  return _lastPullAllOnlineAt || 0;
+}
+
 /**
  * サーバーから全データを一括取得してローカルストレージへ即時反映
  * @param {boolean} [force=false] true の場合は直近キャッシュを無視して強制再取得
@@ -9838,11 +9880,13 @@ export async function saveServerInventorySerials(serials) {
  * @param {object} item - 在庫品目オブジェクト
  * @returns {Array} 時系列（最新降順）に並んだ完全入出庫履歴ログ一覧
  */
-export function getInventoryHistoryWithShipments(item) {
+export function getInventoryHistoryWithShipments(item, preloaded = null) {
   if (!item) return [];
 
   const norm = getMasterKey(normalizeMasterName(item.name || ''));
-  const itemMastersForHist = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+  const itemMastersForHist = (preloaded && Array.isArray(preloaded.itemMasters))
+    ? preloaded.itemMasters
+    : (typeof getItemMasterList === 'function' ? getItemMasterList(false) : []);
   const matchedProdForHist = itemMastersForHist.find(m => m && (
     (item.itemId && m.id === item.itemId) ||
     (item.id && `inv_${m.id}` === item.id) ||
@@ -9924,7 +9968,9 @@ export function getInventoryHistoryWithShipments(item) {
   });
 
   // 2. ロット台帳（inventory_lots）に存在してbaseLogsにまだないロット入庫を自動補完
-  const lots = (typeof getInventoryLotList === 'function') ? getInventoryLotList() : [];
+  const lots = (preloaded && Array.isArray(preloaded.lots))
+    ? preloaded.lots
+    : ((typeof getInventoryLotList === 'function') ? getInventoryLotList() : []);
   if (Array.isArray(lots)) {
     lots.forEach(l => {
       if (!l) return;
@@ -9987,7 +10033,9 @@ export function getInventoryHistoryWithShipments(item) {
   }
 
   // 3. シリアル台帳（inventory_serials）から社内キッティング（セット品化）履歴を動的集約
-  const serials = (typeof getInventorySerialList === 'function') ? getInventorySerialList() : [];
+  const serials = (preloaded && Array.isArray(preloaded.serials))
+    ? preloaded.serials
+    : ((typeof getInventorySerialList === 'function') ? getInventorySerialList() : []);
   let bodyArrivalDate = '2026-03-16';
   if (Array.isArray(lots)) {
     const bodyLot = lots.find(l => l && String(l.lotNumber || '').includes('20260316'));
@@ -10126,7 +10174,9 @@ export function getInventoryHistoryWithShipments(item) {
   }
 
   // 4. 確定伝票（納品書・請求書）からの出荷明細を抽出
-  const docs = (typeof getHistoryList === 'function') ? getHistoryList() : [];
+  const docs = (preloaded && Array.isArray(preloaded.docs))
+    ? preloaded.docs
+    : ((typeof getHistoryList === 'function') ? getHistoryList() : []);
   const docSerialNumbers = new Set();
   if (Array.isArray(docs)) {
     docs.forEach(doc => {
@@ -10376,6 +10426,7 @@ if (typeof window !== 'undefined') {
   window.expandBundleSerialAssignment = expandBundleSerialAssignment;
   window.recalculateDocCostTotals = recalculateDocCostTotals;
   window.recalculateMissingDocCostsFromInventory = recalculateMissingDocCostsFromInventory;
+  window.getLastPullAllOnlineAt = getLastPullAllOnlineAt;
   window.restoreAttendanceFromBackup = function () {
     const backup = localStorage.getItem(KEYS.ATTENDANCE + '_backup');
     if (backup && backup !== '[]') {

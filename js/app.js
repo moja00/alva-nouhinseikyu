@@ -111,6 +111,7 @@ import {
   expandBundleSerialAssignment,
   recalculateDocCostTotals,
   recalculateMissingDocCostsFromInventory,
+  getLastPullAllOnlineAt,
   classifyBatteryVariant
 } from './storage.js';
 
@@ -1252,27 +1253,32 @@ function switchAppView(viewName) {
         try {
           if (typeof initAccountingMonthSelector === 'function') initAccountingMonthSelector();
           if (typeof applyAccGlobalPeriod === 'function' && typeof currentAccGlobalPeriod !== 'undefined') {
-            applyAccGlobalPeriod(currentAccGlobalPeriod.preset);
+            applyAccGlobalPeriod(currentAccGlobalPeriod.preset, null, null, { skipRender: true });
           }
-          if (typeof switchAccountingTab === 'function') switchAccountingTab('acc-tab-dashboard');
-          // 財務会計画面表示時にサーバー最新経費を自動同期
-          if (typeof syncExpensesWithServer === 'function') {
-            syncExpensesWithServer().then(() => {
-              if (typeof renderAccountingExpenses === 'function') renderAccountingExpenses();
-            }).catch(() => { });
+          const activeAccPane = document.querySelector('#accountingViewScreen .acc-pane.active, .acc-pane.active');
+          const initialAccTab = (activeAccPane && activeAccPane.id) ? activeAccPane.id : 'acc-tab-dashboard';
+          if (typeof switchAccountingTab === 'function') switchAccountingTab(initialAccTab);
+
+          const lastAccSync = Math.max(
+            typeof getLastPullAllOnlineAt === 'function' ? getLastPullAllOnlineAt() : 0,
+            window._lastAccViewSyncAt || 0
+          );
+          if (Date.now() - lastAccSync >= 15000) {
+            window._lastAccViewSyncAt = Date.now();
+            // 15秒以上経過時のみサーバーから最新経費・在庫・ロットを裏同期
+            Promise.all([
+              typeof syncExpensesWithServer === 'function' ? syncExpensesWithServer() : Promise.resolve(),
+              typeof fetchServerInventory === 'function' ? fetchServerInventory() : Promise.resolve(),
+              typeof syncInventoryLotsWithServer === 'function' ? syncInventoryLotsWithServer() : Promise.resolve(),
+              typeof syncInventorySerialsWithServer === 'function' ? syncInventorySerialsWithServer() : Promise.resolve()
+            ]).then(() => {
+              if (currentAppView !== 'accounting') return;
+              const curPane = document.querySelector('#accountingViewScreen .acc-pane.active, .acc-pane.active');
+              if (typeof switchAccountingTab === 'function') {
+                switchAccountingTab((curPane && curPane.id) ? curPane.id : 'acc-tab-dashboard');
+              }
+            }).catch(e => console.warn('Accounting background sync warning:', e));
           }
-          // クラウド（Firestore）から最新の在庫マスタ・入荷ロット・シリアル台帳を即時同期して評価額を最新化
-          Promise.all([
-            typeof fetchServerInventory === 'function' ? fetchServerInventory() : Promise.resolve(),
-            typeof syncInventoryLotsWithServer === 'function' ? syncInventoryLotsWithServer() : Promise.resolve(),
-            typeof syncInventorySerialsWithServer === 'function' ? syncInventorySerialsWithServer() : Promise.resolve()
-          ]).then(() => {
-            if (typeof renderAccInventoryIntegrationPanel === 'function') {
-              renderAccInventoryIntegrationPanel(currentAccGlobalPeriod);
-            }
-            if (typeof renderPL === 'function') renderPL();
-            if (typeof renderBS === 'function') renderBS();
-          }).catch(e => console.warn('Accounting inventory sync warning:', e));
         } catch (err) {
           console.error('Error initializing accounting view:', err);
         }
@@ -1386,8 +1392,13 @@ function switchAppView(viewName) {
           if (typeof renderInventorySerialTable === 'function') renderInventorySerialTable();
           if (typeof renderInventoryLotTable === 'function') renderInventoryLotTable();
 
-          // サーバー（クラウド）から最新の入荷ロット・シリアル台帳・在庫を即時同期して画面更新
-          if (typeof syncInventoryLotsWithServer === 'function' && typeof syncInventorySerialsWithServer === 'function') {
+          // 直近15秒以内に一括同期/在庫同期済みなら冗長な通信と二重描画をスキップ
+          const lastInvSync = Math.max(
+            typeof getLastPullAllOnlineAt === 'function' ? getLastPullAllOnlineAt() : 0,
+            window._lastInvViewSyncAt || 0
+          );
+          if (Date.now() - lastInvSync >= 15000 && typeof syncInventoryLotsWithServer === 'function' && typeof syncInventorySerialsWithServer === 'function') {
+            window._lastInvViewSyncAt = Date.now();
             Promise.all([
               syncInventoryLotsWithServer(),
               syncInventorySerialsWithServer(),
@@ -1396,6 +1407,7 @@ function switchAppView(viewName) {
               if (typeof syncInventorySerialsFromIssuedDocs === 'function') syncInventorySerialsFromIssuedDocs();
               if (typeof syncInventoryStockFromIssuedDocs === 'function') syncInventoryStockFromIssuedDocs();
               if (typeof syncInventoryStockFromSerials === 'function') syncInventoryStockFromSerials();
+              if (currentAppView !== 'inventory') return;
               if (typeof renderInventoryTable === 'function') renderInventoryTable();
               if (typeof renderInventorySerialTable === 'function') renderInventorySerialTable();
               if (typeof renderSerialsManagementTable === 'function') renderSerialsManagementTable();
@@ -10467,6 +10479,12 @@ function renderInventoryTable() {
   }
 
   const serialActiveDocMap = buildSerialActiveDocMap();
+  const preloadedHistCtx = {
+    itemMasters: typeof getItemMasterList === 'function' ? getItemMasterList(false) : [],
+    lots: typeof getInventoryLotList === 'function' ? getInventoryLotList() : [],
+    serials: typeof getInventorySerialList === 'function' ? getInventorySerialList() : [],
+    docs: typeof getHistoryList === 'function' ? getHistoryList() : []
+  };
   let html = `
     <table class="inv-table">
       <thead>
@@ -10487,7 +10505,7 @@ function renderInventoryTable() {
     // 【最重要】「👁️ 履歴」モーダル（getInventoryHistoryWithShipments）の最新残高と100%完全一致を保証
     try {
       if (typeof getInventoryHistoryWithShipments === 'function') {
-        const histLogs = getInventoryHistoryWithShipments(item);
+        const histLogs = getInventoryHistoryWithShipments(item, preloadedHistCtx);
         if (Array.isArray(histLogs) && histLogs.length > 0 && histLogs[0].computedRunningStock !== undefined) {
           item.currentStock = Number(histLogs[0].computedRunningStock);
         }
@@ -19568,7 +19586,7 @@ function confirmAccDateRangeFromModal() {
  * @param {string|null} customStart 
  * @param {string|null} customEnd 
  */
-function applyAccGlobalPeriod(preset = 'thisMonth', customStart = null, customEnd = null) {
+function applyAccGlobalPeriod(preset = 'thisMonth', customStart = null, customEnd = null, options = {}) {
   currentAccGlobalPeriod.preset = preset;
 
   if (preset === 'custom') {
@@ -19639,15 +19657,31 @@ function applyAccGlobalPeriod(preset = 'thisMonth', customStart = null, customEn
     }
   }
 
-  // 会計ペイン（損益計算書・貸借対照表・試算表・元帳・売上消込・経費・仕訳帳）を一斉再描画！
-  renderAccountingDashboard(currentAccGlobalPeriod);
-  renderAccountingSales(currentSalesFilter, currentAccGlobalPeriod);
-  renderAccountingExpenses(currentAccGlobalPeriod);
-  renderAccountingJournals(currentAccGlobalPeriod);
-  if (typeof renderBalanceSheet === 'function') renderBalanceSheet(currentAccGlobalPeriod);
-  if (typeof renderTrialBalance === 'function') renderTrialBalance(currentAccGlobalPeriod);
-  if (typeof renderGeneralLedger === 'function') renderGeneralLedger(currentAccGlobalPeriod);
-  if (typeof window.renderBusinessAnalyticsView === 'function') window.renderBusinessAnalyticsView(currentAccGlobalPeriod);
+  if (options && options.skipRender) return;
+
+  // 表示中のアクティブタブのみ即時再描画（非表示タブはタブ切替時に最新期間で描画しフリーズを防止）
+  const activePane = document.querySelector('#accountingViewScreen .acc-pane.active, .acc-pane.active');
+  const activeTabId = (activePane && activePane.id) ? activePane.id : 'acc-tab-dashboard';
+  if (activeTabId === 'acc-tab-bs') {
+    if (typeof renderBalanceSheet === 'function') renderBalanceSheet(currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-trial-balance') {
+    if (typeof renderTrialBalance === 'function') renderTrialBalance(currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-ledger') {
+    if (typeof renderGeneralLedger === 'function') renderGeneralLedger(currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-sales') {
+    renderAccountingSales(currentSalesFilter, currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-expenses') {
+    renderAccountingExpenses(currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-journals') {
+    renderAccountingJournals(currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-analytics') {
+    if (typeof window.renderBusinessAnalyticsView === 'function') window.renderBusinessAnalyticsView(currentAccGlobalPeriod);
+  } else if (activeTabId === 'acc-tab-settings') {
+    if (typeof renderAccountingSettings === 'function') renderAccountingSettings();
+    if (typeof renderMonthLockManagement === 'function') renderMonthLockManagement();
+  } else {
+    renderAccountingDashboard(currentAccGlobalPeriod);
+  }
 }
 
 // グローバルスコープへの公開（HTMLインラインonclick等からの呼び出し対応）
