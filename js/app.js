@@ -114,7 +114,10 @@ import {
   recalculateDocCostTotals,
   recalculateMissingDocCostsFromInventory,
   getLastPullAllOnlineAt,
-  classifyBatteryVariant
+  classifyBatteryVariant,
+  resolveInventoryItemForSerial,
+  sortInventoryListByDocUsage,
+  sortInventoryLotsNewestFirst
 } from './storage.js';
 
 import {
@@ -10541,7 +10544,10 @@ function renderInventoryTable() {
       console.warn('syncInventoryStockFromSerials error:', e);
     }
   }
-  const list = getInventoryList();
+  const rawInvList = getInventoryList();
+  const list = typeof sortInventoryListByDocUsage === 'function'
+    ? sortInventoryListByDocUsage(rawInvList, { mode: 'inventory' })
+    : rawInvList;
   const q = DOM.inputSearchInventory ? DOM.inputSearchInventory.value.trim().toLowerCase() : '';
   const filter = DOM.selectInventoryFilter ? DOM.selectInventoryFilter.value : currentInventoryFilter;
 
@@ -12205,7 +12211,9 @@ function renderInventorySerialTable() {
   const itemFilter = DOM.selectSerialItemFilter ? DOM.selectSerialItemFilter.value : 'all';
   const statusFilter = DOM.selectSerialStatusFilter ? DOM.selectSerialStatusFilter.value : 'all';
 
-  let filtered = serialList;
+  let filtered = typeof sortSerialListByProductUsageThenSerial === 'function'
+    ? sortSerialListByProductUsageThenSerial(serialList)
+    : [...serialList];
   if (itemFilter !== 'all') {
     filtered = filtered.filter(s => s.itemId === itemFilter);
   }
@@ -12365,6 +12373,47 @@ function isLegacySerialMgmtInventory(inv) {
 function getDynamicSerialMgmtItems() {
   const invList = typeof getInventoryList === 'function' ? getInventoryList() : [];
   return invList.filter(inv => inv && inv.hasSerial === true && inv.type !== 'bundle' && !isLegacySerialMgmtInventory(inv));
+}
+
+/**
+ * シリアル一覧を「使用頻度の高い製品順」→「同一製品内はシリアル自然昇順」で並び替える
+ */
+function sortSerialListByProductUsageThenSerial(serialList) {
+  if (!Array.isArray(serialList) || serialList.length === 0) return [];
+  const rawInvList = typeof getInventoryList === 'function' ? getInventoryList() : [];
+  const rankedInvList = typeof sortInventoryListByDocUsage === 'function'
+    ? sortInventoryListByDocUsage(rawInvList, { mode: 'serial_product' })
+    : rawInvList;
+  const rankMap = new Map();
+  rankedInvList.forEach((inv, idx) => {
+    if (inv && inv.id) rankMap.set(inv.id, idx);
+  });
+
+  const normFn = typeof getMasterKey === 'function' ? getMasterKey : (v => String(v || '').trim().toLowerCase());
+  const metaCache = new WeakMap();
+  const getMeta = (s) => {
+    if (s && metaCache.has(s)) return metaCache.get(s);
+    const inv = typeof resolveInventoryItemForSerial === 'function'
+      ? resolveInventoryItemForSerial(s, rankedInvList)
+      : null;
+    const rank = (inv && rankMap.has(inv.id)) ? rankMap.get(inv.id) : rankedInvList.length;
+    const meta = {
+      rank,
+      fallbackGroup: normFn((inv && inv.name) || (s && s.itemName) || '')
+    };
+    if (s) metaCache.set(s, meta);
+    return meta;
+  };
+
+  return [...serialList].sort((a, b) => {
+    const mA = getMeta(a);
+    const mB = getMeta(b);
+    if (mA.rank !== mB.rank) return mA.rank - mB.rank;
+    if (mA.rank >= rankedInvList.length && mA.fallbackGroup !== mB.fallbackGroup) {
+      return mA.fallbackGroup.localeCompare(mB.fallbackGroup);
+    }
+    return String(a?.serialNumber || '').localeCompare(String(b?.serialNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
+  });
 }
 
 /**
@@ -12570,10 +12619,8 @@ function renderSerialsManagementTable() {
     });
   }
 
-  // 自然昇順ソート（N1001 < N1002 < N10933）
-  filtered.sort((a, b) => {
-    return (a.serialNumber || '').localeCompare(b.serialNumber || '', undefined, { numeric: true, sensitivity: 'base' });
-  });
+  // 製品の使用頻度順 → 同一製品内はシリアル自然昇順（N1001 < N1002 < N10933）
+  filtered = sortSerialListByProductUsageThenSerial(filtered);
 
   if (filtered.length === 0) {
     container.innerHTML = `
@@ -13995,7 +14042,9 @@ window.clearLotReceiptImage = clearLotReceiptImage;
 // ==========================================================================
 function renderInventoryLotTable() {
   if (!DOM.inventoryLotTableContainer) return;
-  const lotList = getInventoryLotList();
+  const lotList = typeof sortInventoryLotsNewestFirst === 'function'
+    ? sortInventoryLotsNewestFirst(getInventoryLotList())
+    : getInventoryLotList();
 
   if (lotList.length === 0) {
     DOM.inventoryLotTableContainer.innerHTML = `

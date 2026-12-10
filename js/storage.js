@@ -2284,6 +2284,221 @@ export function getItemDocUsage(item, usageMap) {
   return Math.max(...counts, 0);
 }
 
+/**
+ * 在庫品目（商品マスタ連携・英語表記・SKU含め）の納品請求書への直接記載頻度を取得
+ */
+export function getInventoryDocUsage(invItem, usageMap, itemMasters = null) {
+  if (!invItem) return 0;
+  const map = usageMap || getItemMasterUsageMap();
+  const counts = [getItemDocUsage(invItem, map)];
+
+  if (invItem.itemId) {
+    const prodIdKey = `__id__:${invItem.itemId}`;
+    if (typeof map[prodIdKey] === 'number') counts.push(map[prodIdKey]);
+  }
+  if (invItem.nameEn) {
+    const enKey = getMasterKey(invItem.nameEn);
+    if (enKey && typeof map[enKey] === 'number') counts.push(map[enKey]);
+  }
+
+  const masters = Array.isArray(itemMasters) ? itemMasters : (typeof getItemMasterList === 'function' ? getItemMasterList(false) : []);
+  const invNameKey = getMasterKey(invItem.name || '');
+  const invSkuUp = String(invItem.sku || '').trim().toUpperCase();
+  const matchedProd = masters.find(m => m && (
+    (invItem.itemId && m.id === invItem.itemId) ||
+    (invItem.id && `inv_${m.id}` === invItem.id) ||
+    (invSkuUp && m.sku && String(m.sku).trim().toUpperCase() === invSkuUp) ||
+    (invNameKey && m.name && getMasterKey(m.name) === invNameKey)
+  ));
+  if (matchedProd) {
+    counts.push(getItemDocUsage(matchedProd, map));
+    if (matchedProd.nameEn) {
+      const mEnKey = getMasterKey(matchedProd.nameEn);
+      if (mEnKey && typeof map[mEnKey] === 'number') counts.push(map[mEnKey]);
+    }
+  }
+  return Math.max(...counts, 0);
+}
+
+/**
+ * シリアル番号レコードが属する在庫品目レコードを特定（旧表記・バッテリー種別・充電器等も吸収）
+ */
+export function resolveInventoryItemForSerial(serialRec, inventoryList) {
+  if (!serialRec || !Array.isArray(inventoryList) || inventoryList.length === 0) return null;
+  // 単体品（type !== 'bundle'）を優先し、該当がなければセット品も対象にする
+  const singles = inventoryList.filter(iv => iv && iv.type !== 'bundle');
+  const candidatesList = singles.length > 0 ? [...singles, ...inventoryList.filter(iv => iv && iv.type === 'bundle')] : inventoryList;
+
+  const sItemId = String(serialRec.itemId || '').trim();
+  const sInvId = String(serialRec.inventoryId || '').trim();
+  const sSkuUp = String(serialRec.sku || '').trim().toUpperCase();
+  const sNameNorm = getMasterKey(serialRec.itemName || '');
+  const sRawName = String(serialRec.itemName || '');
+
+  // 1. バッテリーバリアント（DP-BT-CS / DP-BT-SK）の一致
+  const batVariant = typeof classifyBatteryVariant === 'function' ? classifyBatteryVariant(serialRec) : '';
+  if (batVariant === 'cs') {
+    const csInv = candidatesList.find(iv => iv.id === 'inv_prod_1794209910003_eqxd' || String(iv.sku || '').trim().toUpperCase() === 'DP-BT-CS' || getMasterKey(iv.name || '').includes('dp-bt-cs'));
+    if (csInv) return csInv;
+  } else if (batVariant === 'sk') {
+    const skInv = candidatesList.find(iv => iv.id === 'inv_prod_1794209994433_ij47' || String(iv.sku || '').trim().toUpperCase() === 'DP-BT-SK' || getMasterKey(iv.name || '').includes('dp-bt-sk'));
+    if (skInv) return skInv;
+  }
+
+  // 2. ID / SKU / 品名での直接一致
+  for (const iv of candidatesList) {
+    if (!iv) continue;
+    const ids = new Set();
+    [iv.id, iv.itemId].forEach(raw => {
+      if (!raw) return;
+      const str = String(raw).trim();
+      const bare = str.replace(/^inv_/, '');
+      ids.add(str);
+      ids.add(bare);
+      ids.add('inv_' + bare);
+    });
+    if ((sItemId && ids.has(sItemId)) || (sInvId && ids.has(sInvId))) return iv;
+    const ivSkuUp = String(iv.sku || '').trim().toUpperCase();
+    if (sSkuUp && ivSkuUp && sSkuUp === ivSkuUp) return iv;
+    if (sNameNorm && getMasterKey(iv.name || '') === sNameNorm) return iv;
+  }
+
+  // 3. 既知の製品キーワードフォールバック（充電器 / スプレッダー / DP-5000本体）
+  if (serialRec.itemType === 'charger' || sRawName.includes('充電器')) {
+    const chgInv = candidatesList.find(iv => iv.id === 'inv_dp5000_chg' || String(iv.name || '').includes('充電器'));
+    if (chgInv) return chgInv;
+  }
+  if (serialRec.itemType === 'spreader' || sRawName.includes('スプレッダー') || sRawName.includes('DP-MS')) {
+    const msInv = candidatesList.find(iv => iv.id === 'inv_2' || String(iv.sku || '').trim().toUpperCase() === 'DP-MS' || String(iv.name || '').includes('DP-MS'));
+    if (msInv) return msInv;
+  }
+  if (serialRec.itemType === 'body' || (sRawName.includes('DP-5000') && !sRawName.includes('バッテリー') && !sRawName.includes('充電器'))) {
+    const bodyInv = candidatesList.find(iv => iv.id === 'inv_dp5000_body' || String(iv.sku || '').trim().toUpperCase() === 'DP-5000-MB' || String(iv.name || '').includes('DP-5000 本体'));
+    if (bodyInv) return bodyInv;
+  }
+
+  return null;
+}
+
+/**
+ * 在庫品目一覧を納品請求書への使用頻度順でソートして返す
+ * @param {Array} invList 在庫品目リスト
+ * @param {{ mode?: 'inventory'|'serial_product' }} options
+ */
+export function sortInventoryListByDocUsage(invList, options = {}) {
+  if (!Array.isArray(invList) || invList.length === 0) return [];
+  const mode = options.mode || 'inventory';
+  const usageMap = getItemMasterUsageMap();
+  const itemMasters = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+  const serials = typeof getInventorySerialList === 'function' ? getInventorySerialList() : [];
+  const docHistory = typeof getHistoryList === 'function' ? getHistoryList() : [];
+
+  // 各在庫品目の直接伝票記載回数とBOM構成品連動回数を集計
+  const directUsageMap = new Map();
+  const bomUsageMap = new Map();
+  invList.forEach(inv => {
+    if (!inv || !inv.id) return;
+    directUsageMap.set(inv.id, getInventoryDocUsage(inv, usageMap, itemMasters));
+  });
+  invList.forEach(inv => {
+    if (!inv || inv.type !== 'bundle' || !Array.isArray(inv.bundleItems)) return;
+    const parentUse = directUsageMap.get(inv.id) || 0;
+    if (parentUse <= 0) return;
+    inv.bundleItems.forEach(bi => {
+      if (bi && bi.inventoryId) {
+        bomUsageMap.set(bi.inventoryId, (bomUsageMap.get(bi.inventoryId) || 0) + parentUse);
+      }
+    });
+  });
+
+  // シリアル実績＋伝票直接登場のユニーク伝票数マップ（serial_product用）
+  const unionDocSetMap = new Map();
+  const addDocKey = (invId, docKey) => {
+    if (!invId || !docKey) return;
+    if (!unionDocSetMap.has(invId)) unionDocSetMap.set(invId, new Set());
+    unionDocSetMap.get(invId).add(String(docKey).trim().toUpperCase());
+  };
+
+  // 品名/IDキー → invId の解決用インデックス
+  const invKeysMap = new Map();
+  invList.forEach(inv => {
+    if (!inv || !inv.id) return;
+    const keys = new Set();
+    const addK = (val) => { const k = getMasterKey(val || ''); if (k) keys.add(k); };
+    addK(inv.name);
+    addK(inv.nameEn);
+    if (inv.sku && inv.name) addK(`${inv.sku} ${inv.name}`);
+    const invNameKey = getMasterKey(inv.name || '');
+    const invSkuUp = String(inv.sku || '').trim().toUpperCase();
+    const matchedProd = itemMasters.find(m => m && (
+      (inv.itemId && m.id === inv.itemId) ||
+      (inv.id && `inv_${m.id}` === inv.id) ||
+      (invSkuUp && m.sku && String(m.sku).trim().toUpperCase() === invSkuUp) ||
+      (invNameKey && m.name && getMasterKey(m.name) === invNameKey)
+    ));
+    if (matchedProd) {
+      addK(matchedProd.name);
+      addK(matchedProd.nameEn);
+      if (matchedProd.sku && matchedProd.name) addK(`${matchedProd.sku} ${matchedProd.name}`);
+    }
+    invKeysMap.set(inv.id, { keys, prodId: inv.itemId || (matchedProd ? matchedProd.id : '') });
+  });
+
+  docHistory.forEach(docSummary => {
+    if (!docSummary || docSummary.isCancelled || (docSummary.id && String(docSummary.id).startsWith('sample_'))) return;
+    const doc = docSummary.fullDoc || docSummary;
+    if (!doc || doc.isCancelled) return;
+    const docKey = doc.docNumber || docSummary.docNumber || doc.id || docSummary.id;
+    if (!docKey) return;
+    const items = Array.isArray(doc.items) ? doc.items : (Array.isArray(docSummary.items) ? docSummary.items : []);
+    items.forEach(it => {
+      if (!it) return;
+      const itKey = getMasterKey(it.name || '');
+      const itId = String(it.itemId || it.productId || '').trim();
+      invList.forEach(inv => {
+        if (!inv || !inv.id) return;
+        const info = invKeysMap.get(inv.id);
+        if (!info) return;
+        if ((itId && (itId === inv.id || itId === info.prodId)) || (itKey && info.keys.has(itKey))) {
+          addDocKey(inv.id, docKey);
+        }
+      });
+    });
+  });
+
+  serials.forEach(s => {
+    if (!s) return;
+    const docKey = s.docNumber || s.invoiceNumber || s.docId || s.invoiceId;
+    if (!docKey) return;
+    const matchedInv = resolveInventoryItemForSerial(s, invList);
+    if (matchedInv && matchedInv.id) {
+      addDocKey(matchedInv.id, docKey);
+    }
+  });
+
+  return [...invList].sort((a, b) => {
+    const dirA = directUsageMap.get(a.id) || 0;
+    const dirB = directUsageMap.get(b.id) || 0;
+    const bomA = bomUsageMap.get(a.id) || 0;
+    const bomB = bomUsageMap.get(b.id) || 0;
+    const unionA = unionDocSetMap.has(a.id) ? unionDocSetMap.get(a.id).size : dirA;
+    const unionB = unionDocSetMap.has(b.id) ? unionDocSetMap.get(b.id).size : dirB;
+
+    if (mode === 'serial_product') {
+      if (unionB !== unionA) return unionB - unionA;
+      if (dirB !== dirA) return dirB - dirA;
+      if (bomB !== bomA) return bomB - bomA;
+    } else {
+      if (dirB !== dirA) return dirB - dirA;
+      if (unionB !== unionA) return unionB - unionA;
+      if (bomB !== bomA) return bomB - bomA;
+    }
+    const dtA = a.lastInDate || a.updatedAt || '';
+    const dtB = b.lastInDate || b.updatedAt || '';
+    return dtB.localeCompare(dtA);
+  });
+}
+
 // ==========================================================================
 // サーバー通信・マスタ永続化APIヘルパー（サブディレクトリ・WordPress・Python完全両対応）
 // ==========================================================================
@@ -7368,10 +7583,26 @@ export function getInventoryLotList() {
       } catch (_) { }
     }
 
-    return list;
+    return sortInventoryLotsNewestFirst(list);
   } catch (e) {
-    return [...DEFAULT_INVENTORY_LOTS];
+    return sortInventoryLotsNewestFirst([...DEFAULT_INVENTORY_LOTS]);
   }
+}
+
+/**
+ * 入荷ロット一覧を入荷日新しい順（同日時は更新日時・ロット番号降順）でソート
+ */
+export function sortInventoryLotsNewestFirst(lotList) {
+  if (!Array.isArray(lotList)) return [];
+  return [...lotList].sort((a, b) => {
+    const dateA = a?.arrivalDate || a?.date || (a?.createdAt ? String(a.createdAt).split('T')[0] : '') || '';
+    const dateB = b?.arrivalDate || b?.date || (b?.createdAt ? String(b.createdAt).split('T')[0] : '') || '';
+    if (dateB !== dateA) return dateB.localeCompare(dateA);
+    const updA = a?.updatedAt || a?.createdAt || '';
+    const updB = b?.updatedAt || b?.createdAt || '';
+    if (updB !== updA) return updB.localeCompare(updA);
+    return String(b?.lotNumber || '').localeCompare(String(a?.lotNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
+  });
 }
 
 export function saveInventoryLot(lotData) {
@@ -10611,6 +10842,10 @@ if (typeof window !== 'undefined') {
   window.expandBundleSerialAssignment = expandBundleSerialAssignment;
   window.recalculateDocCostTotals = recalculateDocCostTotals;
   window.recalculateMissingDocCostsFromInventory = recalculateMissingDocCostsFromInventory;
+  window.getInventoryDocUsage = getInventoryDocUsage;
+  window.resolveInventoryItemForSerial = resolveInventoryItemForSerial;
+  window.sortInventoryListByDocUsage = sortInventoryListByDocUsage;
+  window.sortInventoryLotsNewestFirst = sortInventoryLotsNewestFirst;
   window.getLastPullAllOnlineAt = getLastPullAllOnlineAt;
   window.buildFullBackupData = buildFullBackupData;
   window.exportDataAsJSON = exportDataAsJSON;
