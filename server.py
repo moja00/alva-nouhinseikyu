@@ -7,9 +7,13 @@ APIキーは .env または環境変数から読み込まれ、クライアン�
 
 import os
 import re
+import io
 import json
 import gzip
+import hmac
 import base64
+import smtplib
+import zipfile
 import urllib.request
 import urllib.error
 import http.server
@@ -19,6 +23,7 @@ import threading
 import sys
 import uuid
 import time
+from email.message import EmailMessage
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -1364,6 +1369,235 @@ def strip_redundant_stamp_from_invoices(invoices, issuer_profile=None):
     return slim_list
 
 
+def fetch_all_sync_snapshot():
+    """Firestoreからアプリ全体の最新スナップショットを並列取得して辞書で返す（pull-all / バックアップ共用）。"""
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        f_del_exp = pool.submit(get_deleted_fs_ids, 'expenses')
+        f_del_item = pool.submit(get_deleted_fs_ids, 'items')
+        f_del_inv = pool.submit(get_deleted_fs_ids, 'inventory')
+        f_del_po = pool.submit(get_deleted_fs_ids, 'purchase_orders')
+        f_del_invoices = pool.submit(get_fs_document, 'settings', 'deleted_invoices', {'ids': []})
+        f_cats = pool.submit(get_fs_document, 'settings', 'item_categories', {})
+        f_items = pool.submit(get_fs_collection, 'items', [])
+        f_clients = pool.submit(get_fs_collection, 'clients', [])
+        f_issuer = pool.submit(get_fs_document, 'settings', 'issuer', {})
+        f_expenses = pool.submit(get_fs_collection, 'expenses', [])
+        f_invoices = pool.submit(get_fs_collection, 'invoices', [])
+        f_attendance = pool.submit(get_fs_collection, 'attendance', [])
+        f_account_master = pool.submit(get_fs_collection, 'account_master', [])
+        f_manual_journals = pool.submit(get_fs_collection, 'manual_journals', [])
+        f_fiscal = pool.submit(get_fs_document, 'settings', 'fiscal_settings', {})
+        f_inventory = pool.submit(get_fs_collection, 'inventory', DEFAULT_INVENTORY)
+        f_lots = pool.submit(get_fs_collection, 'inventory_lots', [])
+        f_serials = pool.submit(get_fs_collection, 'inventory_serials', [])
+        f_po = pool.submit(get_fs_collection, 'purchase_orders', [])
+        f_pmap = pool.submit(get_fs_document, 'settings', 'purchase_mappings', DEFAULT_PURCHASE_MAPPINGS)
+        f_att_emp = pool.submit(get_fs_document, 'settings', 'attendance_employee', DEFAULT_ATTENDANCE_EMPLOYEE)
+        f_pay_rec = pool.submit(get_fs_collection, 'payroll_records', DEFAULT_PAYROLL_RECORDS)
+        f_pay_set = pool.submit(get_fs_document, 'settings', 'payroll_settings', DEFAULT_PAYROLL_SETTINGS)
+        f_prev_inc = pool.submit(get_fs_document, 'settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME)
+        f_active_doc = pool.submit(get_fs_document, 'settings', 'active_doc', None)
+        f_locked_months = pool.submit(get_fs_document, 'settings', 'locked_months', {'months': []})
+
+        del_expense_ids = list(f_del_exp.result())
+        del_item_ids = list(f_del_item.result())
+        del_inventory_ids = list(f_del_inv.result())
+        del_po_ids = list(f_del_po.result())
+        del_inv_doc = f_del_invoices.result()
+        del_invoice_ids = list(set(del_inv_doc.get('ids', [])) if isinstance(del_inv_doc, dict) else set())
+        cat_doc = f_cats.result() or {}
+        issuer_profile = f_issuer.result() or {}
+        invoices_raw = f_invoices.result()
+        active_doc = f_active_doc.result()
+        if isinstance(active_doc, dict):
+            act_id = str(active_doc.get('id', '')).strip()
+            if act_id in del_invoice_ids or active_doc.get('_deleted'):
+                active_doc = None
+        locked_doc = f_locked_months.result()
+        locked_months = locked_doc.get('months', []) if isinstance(locked_doc, dict) else []
+
+        return {
+            'masterItems': f_items.result(),
+            'deletedItemIds': del_item_ids,
+            'deletedInventoryIds': del_inventory_ids,
+            'deletedInvoiceIds': del_invoice_ids,
+            'deletedPoIds': del_po_ids,
+            'masterClients': f_clients.result(),
+            'issuerProfile': issuer_profile,
+            'expenses': f_expenses.result(),
+            'deletedExpenseIds': del_expense_ids,
+            'invoicesRaw': invoices_raw,
+            'attendance': f_attendance.result(),
+            'attendanceEmployee': f_att_emp.result(),
+            'accountMaster': f_account_master.result(),
+            'manualJournals': f_manual_journals.result(),
+            'fiscalSettings': f_fiscal.result(),
+            'itemCategories': cat_doc.get('itemCategories', []),
+            'nonStockCategories': cat_doc.get('nonStockCategories', []),
+            'inventory': f_inventory.result(),
+            'inventoryLots': f_lots.result(),
+            'inventorySerials': f_serials.result(),
+            'purchaseOrders': f_po.result(),
+            'purchaseMappings': f_pmap.result(),
+            'payrollRecords': f_pay_rec.result(),
+            'payrollSettings': f_pay_set.result(),
+            'previousYearIncome': f_prev_inc.result(),
+            'activeDoc': active_doc,
+            'lockedMonths': locked_months
+        }
+
+
+def build_server_backup_payload():
+    """ブラウザ版 exportDataAsJSON (v3.0) と完全互換のバックアップJSONオブジェクトをサーバー単体で構築する。"""
+    snap = fetch_all_sync_snapshot()
+    jst_now = datetime.now(timezone(timedelta(hours=9)))
+    return {
+        'version': '3.0',
+        'exportDate': jst_now.isoformat(),
+        'source': 'server-cron',
+        'activeDoc': snap['activeDoc'],
+        'issuerProfile': snap['issuerProfile'],
+        'history': snap['invoicesRaw'],
+        'itemMaster': snap['masterItems'],
+        'clientMaster': snap['masterClients'],
+        'expenses': snap['expenses'],
+        'attendance': snap['attendance'],
+        'attendanceEmployee': snap['attendanceEmployee'],
+        'inventory': snap['inventory'],
+        'inventoryLots': snap['inventoryLots'],
+        'inventorySerials': snap['inventorySerials'],
+        'purchaseOrders': snap['purchaseOrders'],
+        'deletedPoIds': snap['deletedPoIds'],
+        'purchaseMappings': snap['purchaseMappings'],
+        'itemCategories': snap['itemCategories'],
+        'nonStockCategories': snap['nonStockCategories'],
+        'fiscalSettings': snap['fiscalSettings'],
+        'accountMaster': snap['accountMaster'],
+        'manualJournals': snap['manualJournals'],
+        'lockedMonths': snap['lockedMonths'],
+        'payrollRecords': snap['payrollRecords'],
+        'payrollSettings': snap['payrollSettings'],
+        'previousYearIncome': snap['previousYearIncome'],
+        'deletedDocIds': snap['deletedInvoiceIds'],
+        'deletedExpenseIds': snap['deletedExpenseIds'],
+        'deletedItemIds': snap['deletedItemIds'],
+        'deletedInventoryIds': snap['deletedInventoryIds']
+    }
+
+
+def verify_cron_or_firebase_auth(handler):
+    """Cloud Scheduler用 CRON_SECRET（Bearer / X-Cron-Secret）または Firebase Auth トークンを検証する。"""
+    cron_secret = os.environ.get('CRON_SECRET', '').strip()
+    if cron_secret:
+        candidate = handler.headers.get('X-Cron-Secret', '').strip()
+        if not candidate:
+            auth_header = handler.headers.get('Authorization', '')
+            if auth_header.startswith('Bearer '):
+                candidate = auth_header.split('Bearer ', 1)[1].strip()
+        if candidate and hmac.compare_digest(candidate, cron_secret):
+            return {'cron': True}
+    return verify_firebase_auth(handler)
+
+
+def send_weekly_backup_email(dry_run=False):
+    """Firestore全データの完全バックアップを生成し、SMTP経由で宛先メールへ送信する。"""
+    smtp_host = os.environ.get('SMTP_HOST', '').strip()
+    smtp_port = int(os.environ.get('SMTP_PORT', '465') or '465')
+    smtp_user = os.environ.get('EMAIL_USER', '').strip()
+    smtp_pass = os.environ.get('EMAIL_PASS', '').strip()
+    to_addr = (os.environ.get('BACKUP_MAIL_TO') or smtp_user or 'info@alva-works.com').strip()
+
+    if not dry_run and not (smtp_host and smtp_user and smtp_pass):
+        raise ValueError('SMTP_HOST / EMAIL_USER / EMAIL_PASS 環境変数が設定されていません')
+
+    backup_data = build_server_backup_payload()
+    jst_now = datetime.now(timezone(timedelta(hours=9)))
+    date_str = jst_now.strftime('%Y-%m-%d')
+    dt_disp = jst_now.strftime('%Y-%m-%d %H:%M JST')
+
+    json_filename = f'BillCraft_ERP_Backup_{date_str}.json'
+    json_bytes = json.dumps(backup_data, ensure_ascii=False, indent=2).encode('utf-8')
+    raw_bytes = len(json_bytes)
+
+    # 10MB以下なら解凍不要なJSONのまま添付、超過時は自動でZIP圧縮
+    compressed = False
+    attach_bytes = json_bytes
+    attach_filename = json_filename
+    attach_maintype, attach_subtype = 'application', 'json'
+    if raw_bytes > 10 * 1024 * 1024:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(json_filename, json_bytes)
+        attach_bytes = buf.getvalue()
+        attach_filename = f'{json_filename}.zip'
+        attach_maintype, attach_subtype = 'application', 'zip'
+        compressed = True
+
+    counts = {
+        'history': len(backup_data.get('history') or []),
+        'itemMaster': len(backup_data.get('itemMaster') or []),
+        'clientMaster': len(backup_data.get('clientMaster') or []),
+        'inventory': len(backup_data.get('inventory') or []),
+        'inventoryLots': len(backup_data.get('inventoryLots') or []),
+        'inventorySerials': len(backup_data.get('inventorySerials') or []),
+        'purchaseOrders': len(backup_data.get('purchaseOrders') or []),
+        'expenses': len(backup_data.get('expenses') or []),
+        'manualJournals': len(backup_data.get('manualJournals') or []),
+        'payrollRecords': len(backup_data.get('payrollRecords') or []),
+        'attendance': len(backup_data.get('attendance') or []),
+    }
+
+    size_kb = len(attach_bytes) / 1024.0
+    zip_note = '（※容量最適化のためZIP圧縮しています。解凍して中のJSONファイルをご使用ください）' if compressed else '（※そのまま復元画面で読み込めます）'
+    body = (
+        f"Alva-works ERP の定期バックアップファイルをお送りします。\n\n"
+        f"■ 作成日時: {dt_disp}\n"
+        f"■ データ形式: v3.0（完全バックアップ）\n"
+        f"■ 添付ファイル: {attach_filename} ({size_kb:.1f} KB) {zip_note}\n\n"
+        f"【含まれる主なデータ件数】\n"
+        f"・伝票履歴: {counts['history']}件\n"
+        f"・商品マスタ: {counts['itemMaster']}件 / 取引先マスタ: {counts['clientMaster']}件\n"
+        f"・在庫品目: {counts['inventory']}件 / 入荷ロット: {counts['inventoryLots']}件 / シリアル: {counts['inventorySerials']}件\n"
+        f"・発注書(PO): {counts['purchaseOrders']}件 / 経費: {counts['expenses']}件\n"
+        f"・手動仕訳: {counts['manualJournals']}件 / 給与明細: {counts['payrollRecords']}件 / 勤怠: {counts['attendance']}件\n\n"
+        f"【復元方法】\n"
+        f"Alva-works ERP のメインメニュー下部「💾 データ管理・バックアップ」→\n"
+        f"「JSONファイルを選択して復元」からこのファイルを読み込むと、ブラウザとクラウドを丸ごと復元できます。\n"
+    )
+
+    msg = EmailMessage()
+    msg['Subject'] = f'【Alva-works ERP】週次完全バックアップ ({date_str})'
+    msg['From'] = smtp_user or to_addr
+    msg['To'] = to_addr
+    # 問い合わせ自動返信アプリがバックアップメールを誤検知・自動返信しないための識別ヘッダー
+    msg['X-Alva-Sent-Copy'] = '1'
+    msg.set_content(body)
+    msg.add_attachment(attach_bytes, maintype=attach_maintype, subtype=attach_subtype, filename=attach_filename)
+
+    if not dry_run:
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as srv:
+                srv.login(smtp_user, smtp_pass)
+                srv.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as srv:
+                srv.starttls()
+                srv.login(smtp_user, smtp_pass)
+                srv.send_message(msg)
+        print(f"[Weekly Backup Mail] 送信成功 -> {to_addr} ({attach_filename}, {size_kb:.1f} KB)")
+
+    return {
+        'success': True,
+        'dryRun': dry_run,
+        'to': to_addr,
+        'filename': attach_filename,
+        'rawBytes': raw_bytes,
+        'attachedBytes': len(attach_bytes),
+        'compressed': compressed,
+        'counts': counts
+    }
+
+
 class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         self._custom_cache_control = None
@@ -1632,76 +1866,35 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
 
         # 一括同期 (Pull) - Firestore並列読込・重複印鑑除去・gzip圧縮で高速返却
         if self.path == '/api/sync/pull-all':
-            with ThreadPoolExecutor(max_workers=12) as pool:
-                f_del_exp = pool.submit(get_deleted_fs_ids, 'expenses')
-                f_del_item = pool.submit(get_deleted_fs_ids, 'items')
-                f_del_inv = pool.submit(get_deleted_fs_ids, 'inventory')
-                f_del_invoices = pool.submit(get_fs_document, 'settings', 'deleted_invoices', {'ids': []})
-                f_cats = pool.submit(get_fs_document, 'settings', 'item_categories', {})
-                f_items = pool.submit(get_fs_collection, 'items', [])
-                f_clients = pool.submit(get_fs_collection, 'clients', [])
-                f_issuer = pool.submit(get_fs_document, 'settings', 'issuer', {})
-                f_expenses = pool.submit(get_fs_collection, 'expenses', [])
-                f_invoices = pool.submit(get_fs_collection, 'invoices', [])
-                f_attendance = pool.submit(get_fs_collection, 'attendance', [])
-                f_account_master = pool.submit(get_fs_collection, 'account_master', [])
-                f_manual_journals = pool.submit(get_fs_collection, 'manual_journals', [])
-                f_fiscal = pool.submit(get_fs_document, 'settings', 'fiscal_settings', {})
-                # 追加統合データ（起動時の追加HTTP往復を完全削減）
-                f_inventory = pool.submit(get_fs_collection, 'inventory', DEFAULT_INVENTORY)
-                f_lots = pool.submit(get_fs_collection, 'inventory_lots', [])
-                f_serials = pool.submit(get_fs_collection, 'inventory_serials', [])
-                f_po = pool.submit(get_fs_collection, 'purchase_orders', [])
-                f_pmap = pool.submit(get_fs_document, 'settings', 'purchase_mappings', DEFAULT_PURCHASE_MAPPINGS)
-                f_att_emp = pool.submit(get_fs_document, 'settings', 'attendance_employee', DEFAULT_ATTENDANCE_EMPLOYEE)
-                f_pay_rec = pool.submit(get_fs_collection, 'payroll_records', DEFAULT_PAYROLL_RECORDS)
-                f_pay_set = pool.submit(get_fs_document, 'settings', 'payroll_settings', DEFAULT_PAYROLL_SETTINGS)
-                f_prev_inc = pool.submit(get_fs_document, 'settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME)
-                f_active_doc = pool.submit(get_fs_document, 'settings', 'active_doc', None)
-                f_locked_months = pool.submit(get_fs_document, 'settings', 'locked_months', {'months': []})
-
-                del_expense_ids = list(f_del_exp.result())
-                del_item_ids = list(f_del_item.result())
-                del_inventory_ids = list(f_del_inv.result())
-                del_inv_doc = f_del_invoices.result()
-                del_invoice_ids = set(del_inv_doc.get('ids', [])) if isinstance(del_inv_doc, dict) else set()
-                cat_doc = f_cats.result()
-                issuer_profile = f_issuer.result()
-                invoices_raw = f_invoices.result()
-                active_doc = f_active_doc.result()
-                if isinstance(active_doc, dict):
-                    act_id = str(active_doc.get('id', '')).strip()
-                    if act_id in del_invoice_ids or active_doc.get('_deleted'):
-                        active_doc = None
-
-                data = {
-                    'masterItems': f_items.result(),
-                    'deletedItemIds': del_item_ids,
-                    'deletedInventoryIds': del_inventory_ids,
-                    'deletedInvoiceIds': list(del_invoice_ids),
-                    'masterClients': f_clients.result(),
-                    'issuerProfile': issuer_profile,
-                    'expenses': f_expenses.result(),
-                    'deletedExpenseIds': del_expense_ids,
-                    'invoicesHistory': strip_redundant_stamp_from_invoices(invoices_raw, issuer_profile),
-                    'attendance': f_attendance.result(),
-                    'attendanceEmployee': f_att_emp.result(),
-                    'accountMaster': f_account_master.result(),
-                    'manualJournals': f_manual_journals.result(),
-                    'fiscalSettings': f_fiscal.result(),
-                    'itemCategories': cat_doc.get('itemCategories', []),
-                    'nonStockCategories': cat_doc.get('nonStockCategories', []),
-                    'inventory': f_inventory.result(),
-                    'inventoryLots': f_lots.result(),
-                    'inventorySerials': f_serials.result(),
-                    'purchaseOrders': f_po.result(),
-                    'purchaseMappings': f_pmap.result(),
-                    'payrollRecords': f_pay_rec.result(),
-                    'payrollSettings': f_pay_set.result(),
-                    'previousYearIncome': f_prev_inc.result(),
-                    'activeDoc': active_doc,
-                    'lockedMonths': f_locked_months.result().get('months', []) if isinstance(f_locked_months.result(), dict) else []
-                }
+            snap = fetch_all_sync_snapshot()
+            data = {
+                'masterItems': snap['masterItems'],
+                'deletedItemIds': snap['deletedItemIds'],
+                'deletedInventoryIds': snap['deletedInventoryIds'],
+                'deletedInvoiceIds': snap['deletedInvoiceIds'],
+                'masterClients': snap['masterClients'],
+                'issuerProfile': snap['issuerProfile'],
+                'expenses': snap['expenses'],
+                'deletedExpenseIds': snap['deletedExpenseIds'],
+                'invoicesHistory': strip_redundant_stamp_from_invoices(snap['invoicesRaw'], snap['issuerProfile']),
+                'attendance': snap['attendance'],
+                'attendanceEmployee': snap['attendanceEmployee'],
+                'accountMaster': snap['accountMaster'],
+                'manualJournals': snap['manualJournals'],
+                'fiscalSettings': snap['fiscalSettings'],
+                'itemCategories': snap['itemCategories'],
+                'nonStockCategories': snap['nonStockCategories'],
+                'inventory': snap['inventory'],
+                'inventoryLots': snap['inventoryLots'],
+                'inventorySerials': snap['inventorySerials'],
+                'purchaseOrders': snap['purchaseOrders'],
+                'purchaseMappings': snap['purchaseMappings'],
+                'payrollRecords': snap['payrollRecords'],
+                'payrollSettings': snap['payrollSettings'],
+                'previousYearIncome': snap['previousYearIncome'],
+                'activeDoc': snap['activeDoc'],
+                'lockedMonths': snap['lockedMonths']
+            }
             self._send_json_response(data)
             return
 
@@ -1748,6 +1941,31 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 parsed_url = urllib.parse.urlparse(self.path)
 
         clean_path = parsed_url.path
+
+        # 週次自動バックアップメール送信API（Cloud Scheduler の CRON_SECRET または Firebase 認証を許可）
+        if clean_path == '/api/cron/weekly-backup':
+            if not verify_cron_or_firebase_auth(self):
+                return
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else ''
+            try:
+                body_obj = json.loads(post_data) if post_data.strip() else {}
+            except Exception:
+                body_obj = {}
+            dry_run = bool(isinstance(body_obj, dict) and body_obj.get('dryRun'))
+            try:
+                res_obj = send_weekly_backup_email(dry_run=dry_run)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps(res_obj, ensure_ascii=False).encode('utf-8'))
+            except Exception as e:
+                print(f"[Weekly Backup Mail Error]: {e}")
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False).encode('utf-8'))
+            return
 
         # APIリクエストに対する Firebase Auth トークン認証
         if clean_path.startswith('/api/'):
@@ -2712,6 +2930,31 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 parsed_url = urllib.parse.urlparse(self.path)
 
         clean_path = parsed_url.path
+
+        # 週次自動バックアップメール送信API（Cloud Scheduler の CRON_SECRET または Firebase 認証を許可）
+        if clean_path == '/api/cron/weekly-backup':
+            if not verify_cron_or_firebase_auth(self):
+                return
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else ''
+            try:
+                body_obj = json.loads(post_data) if post_data.strip() else {}
+            except Exception:
+                body_obj = {}
+            dry_run = bool(isinstance(body_obj, dict) and body_obj.get('dryRun'))
+            try:
+                res_obj = send_weekly_backup_email(dry_run=dry_run)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps(res_obj, ensure_ascii=False).encode('utf-8'))
+            except Exception as e:
+                print(f"[Weekly Backup Mail Error]: {e}")
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False).encode('utf-8'))
+            return
 
         # APIリクエストに対する Firebase Auth トークン認証
         if clean_path.startswith('/api/'):

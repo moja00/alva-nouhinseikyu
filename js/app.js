@@ -6420,6 +6420,39 @@ function setupEventListeners() {
     });
   }
 
+  // バックアップメール手動即時送信
+  const btnSendBackupEmail = document.getElementById('btnSendBackupEmail');
+  if (btnSendBackupEmail) {
+    btnSendBackupEmail.addEventListener('click', async () => {
+      if (!window.confirm('クラウド上の全業務データ（v3.0）を info@alva-works.com 宛に今すぐメール送信しますか？')) {
+        return;
+      }
+      const origText = btnSendBackupEmail.textContent;
+      btnSendBackupEmail.disabled = true;
+      btnSendBackupEmail.textContent = '📧 送信中...';
+      console.log('【バックアップメール】即時送信開始');
+      try {
+        const res = await window.apiFetch('cron/weekly-backup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        console.log('【バックアップメール】即時送信成功', data);
+        showToast(`📧 ${data.to || 'info@alva-works.com'} へ送信しました (${data.filename})`, 'success');
+      } catch (err) {
+        console.error('【バックアップメール】即時送信失敗:', err);
+        alert('バックアップメールの送信に失敗しました:\n' + (err.message || err));
+      } finally {
+        btnSendBackupEmail.disabled = false;
+        btnSendBackupEmail.textContent = origText;
+      }
+    });
+  }
+
   // JSONインポート（プレビュー確認＋ローカル＆クラウド完全復元）
   if (DOM.fileImportJSON) {
     DOM.fileImportJSON.addEventListener('change', (e) => {
