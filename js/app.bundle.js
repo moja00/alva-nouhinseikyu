@@ -44845,12 +44845,14 @@ function setupFirebaseAuth() {
       // ログイン完了時にサーバーから最新データを自動同期し、現在表示中の画面を即時再描画（全画面対応）
       if (typeof pullAllServerDataToLocal === 'function') {
         try {
-          await pullAllServerDataToLocal();
+          const authPullRes = await pullAllServerDataToLocal();
           console.log('[Auth Sync] 全データ同期完了、アクティブ画面を即時再描画します:', currentAppView);
           if (currentAppView === 'attendance' && typeof syncAttendanceWithServer === 'function') {
             await syncAttendanceWithServer();
           }
-          if (typeof refreshCurrentViewUI === 'function') {
+          if (authPullRes && authPullRes.success && !authPullRes.offline) {
+            syncUiAfterServerPull();
+          } else if (typeof refreshCurrentViewUI === 'function') {
             refreshCurrentViewUI();
           }
         } catch (syncErr) {
@@ -44908,6 +44910,67 @@ function setupFirebaseAuth() {
   }
 }
 
+let _hasUserEditedDocSinceBoot = false;
+let _lastAppliedPullAllAt = 0;
+
+// 起動後（または編集開始時）にユーザーが伝票を入力操作したか記録（バックグラウンド同期で入力中の伝票を上書きしないため）
+document.addEventListener('input', (e) => {
+  if (e && e.target && e.target.closest && e.target.closest('#appLayoutInvoice')) {
+    _hasUserEditedDocSinceBoot = true;
+  }
+});
+
+function syncUiAfterServerPull() {
+  const pullAt = (typeof getLastPullAllOnlineAt === 'function') ? getLastPullAllOnlineAt() : 0;
+  if (pullAt && pullAt === _lastAppliedPullAllAt) {
+    return;
+  }
+  if (pullAt) _lastAppliedPullAllAt = pullAt;
+
+  // 1. 削除済み伝票のプレビュー引きずりを即時防止
+  const deletedDocIds = typeof getDeletedDocIds === 'function' ? getDeletedDocIds() : new Set();
+  if (currentDoc && currentDoc.id && deletedDocIds.has(String(currentDoc.id).trim())) {
+    console.log('[Post-Pull Sync] プレビュー中の伝票がサーバーで削除済みのため白紙化します:', currentDoc.id);
+    if (typeof resetActiveDocToNew === 'function') resetActiveDocToNew(currentDoc.docType);
+  } else if (!_hasUserEditedDocSinceBoot) {
+    // 2. サーバー側で別端末更新（activeDoc変更・発行ステータス変化・自社印鑑補完）があれば安全に追従反映
+    const syncedActiveDoc = (typeof loadActiveDoc === 'function') ? loadActiveDoc() : null;
+    const isCurrentBlank = !currentDoc || (
+      !(currentDoc.client && currentDoc.client.name && currentDoc.client.name.trim()) &&
+      (!Array.isArray(currentDoc.items) || currentDoc.items.every(it => !it || !it.name))
+    );
+    if (syncedActiveDoc && (syncedActiveDoc.id || syncedActiveDoc.docNumber)) {
+      const serverNewer = Boolean(
+        !currentDoc ||
+        isCurrentBlank ||
+        syncedActiveDoc.id !== currentDoc.id ||
+        syncedActiveDoc.isIssued !== currentDoc.isIssued ||
+        syncedActiveDoc.isCancelled !== currentDoc.isCancelled ||
+        (syncedActiveDoc.updatedAt && currentDoc.updatedAt && syncedActiveDoc.updatedAt > currentDoc.updatedAt)
+      );
+      if (serverNewer && typeof applyLoadedDocToEditor === 'function') {
+        applyLoadedDocToEditor(syncedActiveDoc, { saveActive: false });
+        console.log('[Post-Pull Sync] サーバー上の最新編集中伝票を画面へ反映しました:', syncedActiveDoc.docNumber || syncedActiveDoc.id);
+      }
+    }
+    // 自社設定（印影・振込先）の最新補完
+    const syncedProfile = (typeof loadIssuerProfile === 'function') ? loadIssuerProfile() : null;
+    if (syncedProfile && currentDoc) {
+      if (!currentDoc.issuer) currentDoc.issuer = {};
+      if (!currentDoc.issuer.stampDataUrl && syncedProfile.stampDataUrl) {
+        currentDoc.issuer.stampDataUrl = syncedProfile.stampDataUrl;
+        if (typeof populateFormFromDoc === 'function') populateFormFromDoc();
+        if (typeof renderAll === 'function') renderAll({ skipSave: true });
+      }
+    }
+  }
+
+  if (typeof updateClientMasterDatalist === 'function') updateClientMasterDatalist();
+  if (typeof updateAttendanceUI === 'function') updateAttendanceUI();
+  if (typeof populateExpenseInventoryDropdown === 'function') populateExpenseInventoryDropdown();
+  if (typeof refreshCurrentViewUI === 'function') refreshCurrentViewUI();
+}
+
 // アプリ起動（バックグラウンド一括同期を先行発火しつつ、ローカルキャッシュで即時描画してUIブロックをゼロ化）
 async function bootstrapApp() {
   setupFirebaseAuth();
@@ -44918,11 +44981,8 @@ async function bootstrapApp() {
   if (bgPullPromise) {
     bgPullPromise.then(res => {
       if (res && res.success && !res.offline) {
-        console.log('[Startup Sync] バックグラウンド一括同期完了、アクティブ画面を再描画します:', currentAppView);
-        if (typeof updateClientMasterDatalist === 'function') updateClientMasterDatalist();
-        if (typeof updateAttendanceUI === 'function') updateAttendanceUI();
-        if (typeof populateExpenseInventoryDropdown === 'function') populateExpenseInventoryDropdown();
-        if (typeof refreshCurrentViewUI === 'function') refreshCurrentViewUI();
+        console.log('[Startup Sync] バックグラウンド一括同期完了、整合性確認＆画面再描画を実行します:', currentAppView);
+        syncUiAfterServerPull();
       }
     }).catch(e => {
       console.warn('[Startup Sync] Background pull warning:', e);
