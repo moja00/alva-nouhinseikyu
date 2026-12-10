@@ -2476,7 +2476,7 @@ export function sortInventoryListByDocUsage(invList, options = {}) {
     }
   });
 
-  return [...invList].sort((a, b) => {
+  const sorted = [...invList].sort((a, b) => {
     const dirA = directUsageMap.get(a.id) || 0;
     const dirB = directUsageMap.get(b.id) || 0;
     const bomA = bomUsageMap.get(a.id) || 0;
@@ -2497,6 +2497,26 @@ export function sortInventoryListByDocUsage(invList, options = {}) {
     const dtB = b.lastInDate || b.updatedAt || '';
     return dtB.localeCompare(dtA);
   });
+
+  // 例外ルール：在庫品目一覧では DP-5000 本体 を DP-5000 ベーシックセットのすぐ次に配置する
+  if (mode !== 'serial_product') {
+    const bundleIdx = sorted.findIndex(inv => inv && (
+      inv.id === 'inv_1' ||
+      (inv.type === 'bundle' && getMasterKey(inv.name || '').replace(/-/g, '').includes('dp5000'))
+    ));
+    const bodyIdx = sorted.findIndex(inv => inv && (
+      inv.id === 'inv_dp5000_body' ||
+      String(inv.sku || '').trim().toUpperCase() === 'DP-5000-MB' ||
+      getMasterKey(inv.name || '').replace(/[\s\u3000-]+/g, '') === 'dp5000本体'
+    ));
+    if (bundleIdx >= 0 && bodyIdx >= 0 && bodyIdx !== bundleIdx + 1) {
+      const [bodyItem] = sorted.splice(bodyIdx, 1);
+      const insertAt = bodyIdx < bundleIdx ? bundleIdx : bundleIdx + 1;
+      sorted.splice(insertAt, 0, bodyItem);
+    }
+  }
+
+  return sorted;
 }
 
 // ==========================================================================
