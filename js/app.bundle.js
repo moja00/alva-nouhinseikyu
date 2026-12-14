@@ -4634,12 +4634,145 @@ function getMasterKey(name) {
 }
 
 /**
- * 枝番部品（例: DP-EG-07 / DP-EGフット / DP-MS-01 等）を主要本体グループへ誤合算しないための判定ヘルパー
+ * 枝番部品・オプション品（例: DP-EG-07 / DP-5000 延長パイプオプション 等）を主要本体グループへ誤合算しないための判定ヘルパー
  */
-const SUB_PART_KEYWORD_RE = /フット|押さえ|金具|カラー|パッド|ボルト|ナット|ピン|スプリング|バネ|シール|パッキン|補修|スペア|部品|パーツ/;
+const SUB_PART_KEYWORD_RE = /オプション|option|延長パイプ|予備バッテリー|フット|押さえ|金具|カラー|パッド|ボルト|ナット|ピン|スプリング|バネ|シール|パッキン|補修|スペア|部品|パーツ/i;
+
+const CORE_LEGACY_SERIAL_IDS = new Set([
+  'inv_1', 'inv_2', 'inv_dp5000_body', 'inv_dp5000_bat', 'inv_dp5000_chg',
+  'prod_1790317962497_3xgg', 'inv_prod_1790317962497_3xgg',
+  'prod_1790319200414_10bm', 'inv_prod_1790319200414_10bm',
+  'prod_1795494030626_xbed', 'inv_prod_1795494030626_xbed',
+  'prod_1794209910003_eqxd', 'inv_prod_1794209910003_eqxd',
+  'prod_1794209994433_ij47', 'inv_prod_1794209994433_ij47',
+  'prod_1795487658654_s095', 'inv_prod_1795487658654_s095'
+]);
+function isLegacyCoreSerialId(id) {
+  if (!id) return false;
+  const s = String(id).trim();
+  const bare = s.replace(/^inv_/, '');
+  return CORE_LEGACY_SERIAL_IDS.has(s) || CORE_LEGACY_SERIAL_IDS.has(bare) || CORE_LEGACY_SERIAL_IDS.has('inv_' + bare);
+}
+
+/**
+ * オプション品・枝番補修パーツかどうかを判定（本体・セット・主要アクセサリのシリアル/原価/在庫グループへの誤混入防止）
+ */
+function isOptionOrSubPartItem(itemOrName, extraCategory = '') {
+  if (!itemOrName) return false;
+  const isObj = typeof itemOrName === 'object';
+  const name = isObj ? String(itemOrName.name || itemOrName.itemName || '') : String(itemOrName);
+  const sku = isObj ? String(itemOrName.sku || '') : '';
+  const category = String(extraCategory || (isObj ? (itemOrName.category || '') : ''));
+  if (/オプション|option/i.test(category)) return true;
+  const target = `${sku} ${name}`;
+  if (!target.trim()) return false;
+  return SUB_PART_KEYWORD_RE.test(target);
+}
+
+/**
+ * 商品マスタから一致レコードを引く軽量ヘルパー
+ */
+function findMatchingProductMasterForRecord(itemObj) {
+  if (!itemObj || typeof itemObj !== 'object') return null;
+  let masters = [];
+  try {
+    masters = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+  } catch (_) {
+    masters = [];
+  }
+  if (!Array.isArray(masters) || masters.length === 0) return null;
+  const itemIds = [itemObj.productId, itemObj.itemId, itemObj.id, itemObj.inventoryId]
+    .filter(Boolean)
+    .map(v => String(v).trim().replace(/^inv_/, ''));
+  const skuUp = String(itemObj.sku || '').trim().toUpperCase();
+  const nameKey = getMasterKey(itemObj.name || itemObj.itemName || '');
+  return masters.find(m => m && (
+    (m.id && itemIds.includes(String(m.id).trim())) ||
+    (skuUp && m.sku && String(m.sku).trim().toUpperCase() === skuUp) ||
+    (nameKey && m.name && getMasterKey(m.name) === nameKey)
+  )) || null;
+}
+
+/**
+ * シリアル番号管理から明示的に除外すべき品目（オプション品、DP-AC/DP-EG系アクセサリ、非シリアル登録の一般商品）か判定
+ */
+function isSerialExcludedItem(itemOrName, extraMaster = null) {
+  if (!itemOrName) return true;
+  const isObj = typeof itemOrName === 'object';
+  const master = extraMaster || (isObj ? findMatchingProductMasterForRecord(itemOrName) : null);
+  if (isOptionOrSubPartItem(itemOrName, master?.category || '')) return true;
+
+  const name = isObj ? String(itemOrName.name || itemOrName.itemName || '') : String(itemOrName);
+  const sku = isObj ? String(itemOrName.sku || '') : '';
+  const upper = `${sku} ${name}`.toUpperCase().replace(/\u2212/g, '-');
+  if (/値引|割引|相殺|調整|修理|オーバーホール|工賃|送料|手数料/.test(name)) return true;
+
+  const idCandidates = isObj
+    ? [itemOrName.id, itemOrName.itemId, itemOrName.productId, itemOrName.inventoryId, master?.id]
+    : [master?.id];
+  const isCoreLegacy = idCandidates.some(id => isLegacyCoreSerialId(id));
+
+  if (!isCoreLegacy && /DP-?AC|DP-?EG|HIC-?025|アクセサリー|アタッチメント|クランプ|3点引き|３点引き/.test(upper)) {
+    return true;
+  }
+  if (!isCoreLegacy) {
+    if (isObj && itemOrName.hasSerial === false) return true;
+    if (master && master.hasSerial === false) return true;
+  }
+  return false;
+}
+
+/**
+ * DP-5000系／主要製品グループキーの統一分類（オプション・枝番部品は絶対に本体グループへ混ぜない）
+ */
+function classifyDpStockGroupKey(itemOrName, itemId = '', lotNumber = '', itemNameForRaw = '') {
+  const isObj = itemOrName && typeof itemOrName === 'object';
+  const name = isObj ? String(itemOrName.name || itemOrName.itemName || '') : String(itemOrName || '');
+  const resolvedId = itemId || (isObj ? (itemOrName.inventoryId || itemOrName.itemId || itemOrName.id || '') : '');
+  const norm = getMasterKey(name);
+  if (isOptionOrSubPartItem(itemOrName)) {
+    return norm;
+  }
+  const rawNorm = String(itemNameForRaw || name).toLowerCase();
+  const lotNum = String(lotNumber || '');
+
+  const isBundle = resolvedId === 'inv_1' || (isObj && itemOrName.type === 'bundle') ||
+    norm.includes('ベーシックセット') || norm.includes('ket.ic.2b') || norm.includes('エレクトロパワー') ||
+    (norm.includes('dp-5000') && norm.includes('セット')) || (norm.includes('dp5000') && norm.includes('セット'));
+  const isChg = resolvedId === 'inv_dp5000_chg' || norm.includes('急速充電器') || norm.includes('充電器');
+  const isBatSK = !isChg && (
+    resolvedId === 'inv_prod_1794209994433_ij47' ||
+    norm.includes('dp-bt-sk') || norm.includes('dpbtsk') ||
+    (norm.includes('バッテリー') && (lotNum.includes('20261105') || lotNum.includes('20260324') || rawNorm.includes('sk') || norm.includes('sk')))
+  );
+  const isBatCS = !isChg && !isBatSK && (
+    resolvedId === 'inv_prod_1794209910003_eqxd' ||
+    norm.includes('dp-bt-cs') || norm.includes('dpbtcs') ||
+    (norm.includes('バッテリー') && (rawNorm.includes('cs') || norm.includes('cs')))
+  );
+  const isBat = !isChg && (isBatSK || isBatCS || resolvedId === 'inv_dp5000_bat' || (norm.includes('バッテリー') && !isBundle));
+  const isBody = resolvedId === 'inv_dp5000_body' || (
+    (norm.includes('dp-5000') || norm.includes('dp5000')) &&
+    !isBundle && !isBat && !isChg &&
+    !norm.includes('スプレッダー') && !norm.includes('アクセサリー') && !norm.includes('3点引き') &&
+    !/dp[-−]?ac|dp[-−]?eg|hic[-−]?025/i.test(norm)
+  );
+
+  if (isBundle) return 'grp_dp5000_bundle';
+  if (isBody) return 'grp_dp5000_body';
+  if (isBatSK) return 'grp_dp5000_bat_sk';
+  if (isBatCS) return 'grp_dp5000_bat_cs';
+  if (isBat) return 'grp_dp5000_bat';
+  if (isChg) return 'grp_dp5000_chg';
+  if (isDpMsMainItem(norm, resolvedId)) return 'grp_dpms';
+  if (isDpEgMainItem(norm, resolvedId)) return 'grp_dpeg';
+  if (isDpAcMainItem(norm, resolvedId)) return 'grp_dpac';
+  if (isHicMainItem(norm, resolvedId)) return 'grp_hic';
+  return norm;
+}
 function isDpEgMainItem(normName, itemId = '') {
   if (itemId === 'inv_prod_1790319164152_angp' || itemId === 'prod_1790319164152_angp') return true;
-  const n = String(normName || '').toLowerCase();
+  const n = String(normName || '').toLowerCase().replace(/\u2212/g, '-');
   if (!n) return false;
   if (/dp-?eg-?\d+/i.test(n) || SUB_PART_KEYWORD_RE.test(n)) return false;
   return n.includes('3点引き') || n.includes('３点引き') ||
@@ -4648,7 +4781,7 @@ function isDpEgMainItem(normName, itemId = '') {
 }
 function isDpMsMainItem(normName, itemId = '') {
   if (itemId === 'inv_2') return true;
-  const n = String(normName || '').toLowerCase();
+  const n = String(normName || '').toLowerCase().replace(/\u2212/g, '-');
   if (!n) return false;
   if (/dp-?ms-?\d+/i.test(n) || SUB_PART_KEYWORD_RE.test(n)) return false;
   return n.includes('スプレッダー') ||
@@ -4657,7 +4790,7 @@ function isDpMsMainItem(normName, itemId = '') {
 }
 function isDpAcMainItem(normName, itemId = '') {
   if (itemId === 'inv_prod_1790319113830_war6' || itemId === 'prod_1790319113830_war6') return true;
-  const n = String(normName || '').toLowerCase();
+  const n = String(normName || '').toLowerCase().replace(/\u2212/g, '-');
   if (!n) return false;
   if (/dp-?ac-?\d+/i.test(n) || SUB_PART_KEYWORD_RE.test(n)) return false;
   return n.includes('アクセサリー') ||
@@ -4666,7 +4799,7 @@ function isDpAcMainItem(normName, itemId = '') {
 }
 function isHicMainItem(normName, itemId = '') {
   if (itemId === 'inv_prod_auto_7') return true;
-  const n = String(normName || '').toLowerCase();
+  const n = String(normName || '').toLowerCase().replace(/\u2212/g, '-');
   if (!n) return false;
   if (/hic-?025-?\d+/i.test(n) || SUB_PART_KEYWORD_RE.test(n)) return false;
   return n.includes('クランプ') || n.includes('ホールドイット') ||
@@ -5544,6 +5677,7 @@ function resolveSerialUnitCostFromLots(snObj, lotsList = null) {
           const lId = String(li.itemId || '').trim();
           const lName = String(li.itemName || '').trim();
           if (snItemId && lId && lId === snItemId) return true;
+          if (isOptionOrSubPartItem(li)) return false;
           if (snType === 'spreader' && (lId === 'inv_2' || lName.includes('DP-MS') || lName.includes('スプレッダー'))) return true;
           if (snType === 'battery' && (lId.includes('bat') || lName.includes('バッテリー'))) return true;
           if (snType === 'charger' && (lId.includes('chg') || lName.includes('充電器'))) return true;
@@ -5877,6 +6011,12 @@ function resolveInventoryMasterCostForLine(item, invList = null, lotsList = null
   ].filter(Boolean));
   const candidateSku = skuUpper || String(matchedMaster?.sku || '').trim().toUpperCase();
   const matchedMasterNameKey = matchedMaster?.name ? getMasterKey(matchedMaster.name) : '';
+  const isOptionLine = isOptionOrSubPartItem(item, matchedMaster?.category || '');
+  const hasSkuTokenInText = (textUpper, skuToken) => {
+    if (!textUpper || !skuToken) return false;
+    const escaped = skuToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s\\u3000(\\[【])${escaped}(?=$|[\\s\\u3000)\\]】])`, 'i').test(textUpper);
+  };
 
   const matched = list.find(c => {
     if (!c) return false;
@@ -5891,7 +6031,7 @@ function resolveInventoryMasterCostForLine(item, invList = null, lotsList = null
     if (matchedMasterNameKey && cNameKey && cNameKey === matchedMasterNameKey) return true;
     if (normNameKey && cNameEnKey && cNameEnKey === normNameKey) return true;
     if (normNameEnKey && cNameEnKey && cNameEnKey === normNameEnKey) return true;
-    if (normName && cSkuUpper && normName.toUpperCase().startsWith(cSkuUpper)) return true;
+    if (!isOptionLine && !isOptionOrSubPartItem(c) && normName && cSkuUpper && hasSkuTokenInText(normName.toUpperCase(), cSkuUpper)) return true;
     return false;
   });
   if (matched && Number(matched.unitCost) > 0) {
@@ -5912,7 +6052,7 @@ function resolveInventoryMasterCostForLine(item, invList = null, lotsList = null
       if (normNameEnKey && lNameKey && lNameKey === normNameEnKey) return true;
       if (matchedMasterNameKey && lNameKey && lNameKey === matchedMasterNameKey) return true;
       if (matchedMasterNameEnKey && lNameKey && lNameKey === matchedMasterNameEnKey) return true;
-      if (candidateSku && lName && lName.toUpperCase().startsWith(candidateSku)) return true;
+      if (!isOptionLine && !isOptionOrSubPartItem(li) && candidateSku && lName && hasSkuTokenInText(lName.toUpperCase(), candidateSku)) return true;
       return false;
     });
     if (lotItem && Number(lotItem.unitCost || lotItem.landedUnitCost) > 0) {
@@ -6474,18 +6614,20 @@ function resolveInventoryItemForSerial(serialRec, inventoryList) {
     if (sNameNorm && getMasterKey(iv.name || '') === sNameNorm) return iv;
   }
 
-  // 3. 既知の製品キーワードフォールバック（充電器 / スプレッダー / DP-5000本体）
-  if (serialRec.itemType === 'charger' || sRawName.includes('充電器')) {
-    const chgInv = candidatesList.find(iv => iv.id === 'inv_dp5000_chg' || String(iv.name || '').includes('充電器'));
-    if (chgInv) return chgInv;
-  }
-  if (serialRec.itemType === 'spreader' || sRawName.includes('スプレッダー') || sRawName.includes('DP-MS')) {
-    const msInv = candidatesList.find(iv => iv.id === 'inv_2' || String(iv.sku || '').trim().toUpperCase() === 'DP-MS' || String(iv.name || '').includes('DP-MS'));
-    if (msInv) return msInv;
-  }
-  if (serialRec.itemType === 'body' || (sRawName.includes('DP-5000') && !sRawName.includes('バッテリー') && !sRawName.includes('充電器'))) {
-    const bodyInv = candidatesList.find(iv => iv.id === 'inv_dp5000_body' || String(iv.sku || '').trim().toUpperCase() === 'DP-5000-MB' || String(iv.name || '').includes('DP-5000 本体'));
-    if (bodyInv) return bodyInv;
+  // 3. 既知の製品キーワードフォールバック（充電器 / スプレッダー / DP-5000本体 ※オプション品除外）
+  if (!isOptionOrSubPartItem(serialRec)) {
+    if (serialRec.itemType === 'charger' || sRawName.includes('充電器')) {
+      const chgInv = candidatesList.find(iv => iv.id === 'inv_dp5000_chg' || String(iv.name || '').includes('充電器'));
+      if (chgInv) return chgInv;
+    }
+    if (serialRec.itemType === 'spreader' || sRawName.includes('スプレッダー') || sRawName.includes('DP-MS')) {
+      const msInv = candidatesList.find(iv => iv.id === 'inv_2' || String(iv.sku || '').trim().toUpperCase() === 'DP-MS' || String(iv.name || '').includes('DP-MS'));
+      if (msInv) return msInv;
+    }
+    if (serialRec.itemType === 'body' || (sRawName.includes('DP-5000') && !sRawName.includes('バッテリー') && !sRawName.includes('充電器'))) {
+      const bodyInv = candidatesList.find(iv => iv.id === 'inv_dp5000_body' || String(iv.sku || '').trim().toUpperCase() === 'DP-5000-MB' || String(iv.name || '').includes('DP-5000 本体'));
+      if (bodyInv) return bodyInv;
+    }
   }
 
   return null;
@@ -10014,10 +10156,12 @@ function deduplicateInventoryList(rawList) {
         lastInDate: inv.lastInDate || '',
         note: inv.note || '',
         type: inv.type || (inv.id === 'inv_1' ? 'bundle' : 'single'),
-        hasSerial: (!normName.includes('DP-EG') && !normName.includes('3点引き') && !normName.includes('アタッチメント')) && (
-          (inv.hasSerial !== undefined ? !!inv.hasSerial : false) ||
-          (inv.id === 'inv_dp5000_body' || inv.id === 'inv_dp5000_bat' || inv.id === 'inv_2') ||
-          (normName.includes('DP-5000') || normName.includes('バッテリー') || normName.includes('DP-MS') || normName.includes('メカニカルスプレッダー') || normName.includes('スプレッダー'))
+        hasSerial: !isSerialExcludedItem({ ...inv, name: normName }) && (
+          isLegacyCoreSerialId(inv.id || inv.itemId)
+            ? true
+            : (inv.hasSerial !== undefined
+                ? Boolean(inv.hasSerial)
+                : (normName.includes('DP-5000') || normName.includes('バッテリー') || normName.includes('DP-MS') || normName.includes('メカニカルスプレッダー') || normName.includes('スプレッダー')))
         ),
         bundleItems: Array.isArray(inv.bundleItems) ? inv.bundleItems.map(b => {
           if (b.inventoryId === 'inv_dp5000_bat' || (b.name && b.name.includes('PSE認証 リチウムイオンバッテリー'))) {
@@ -10045,7 +10189,7 @@ function deduplicateInventoryList(rawList) {
       if (!existing.lastInDate && inv.lastInDate) existing.lastInDate = inv.lastInDate;
       if (inv.type) existing.type = inv.type;
       if (inv.hasSerial !== undefined) {
-        existing.hasSerial = (!existing.name.includes('DP-EG') && !existing.name.includes('3点引き')) ? inv.hasSerial : false;
+        existing.hasSerial = !isSerialExcludedItem({ ...existing, hasSerial: inv.hasSerial }) && Boolean(inv.hasSerial);
       }
       if (Array.isArray(inv.bundleItems) && inv.bundleItems.length > 0) existing.bundleItems = inv.bundleItems;
       // 履歴をマージ（同一ロットの重複を完全排除・キー除外）
@@ -10176,21 +10320,33 @@ function getInventoryList() {
           existing.hsCode = prod.hsCode || '';
           modified = true;
         }
-        const isTracked = (prod.name.includes('DP-5000') || prod.name.includes('バッテリー') || prod.name.includes('DP-MS') || prod.name.includes('メカニカルスプレッダー') || prod.name.includes('スプレッダー'));
-        if (prod.hasSerial !== undefined) {
-          if (Boolean(existing.hasSerial) !== Boolean(prod.hasSerial)) {
-            existing.hasSerial = Boolean(prod.hasSerial);
-            modified = true;
-          }
-        } else if (isTracked && !existing.hasSerial) {
-          existing.hasSerial = true;
+        const isCoreLegacy = isLegacyCoreSerialId(prod.id) || isLegacyCoreSerialId(existing.id);
+        const isExcludedFromSerial = isSerialExcludedItem(prod, prod);
+        const keywordTracked = !isExcludedFromSerial && (
+          prod.name.includes('DP-5000') || prod.name.includes('バッテリー') ||
+          prod.name.includes('DP-MS') || prod.name.includes('メカニカルスプレッダー') || prod.name.includes('スプレッダー')
+        );
+        const resolvedHasSerial = isExcludedFromSerial
+          ? false
+          : (isCoreLegacy
+              ? true
+              : (prod.hasSerial !== undefined ? Boolean(prod.hasSerial) : (Boolean(existing.hasSerial) || keywordTracked)));
+        if (Boolean(existing.hasSerial) !== resolvedHasSerial) {
+          existing.hasSerial = resolvedHasSerial;
           modified = true;
         }
       } else {
         // 商品マスタにあるが在庫リストにない商品を自動追加（初期在庫0）
-        const isTracked = (prod.hasSerial !== undefined)
-          ? Boolean(prod.hasSerial)
-          : (prod.name.includes('DP-5000') || prod.name.includes('バッテリー') || prod.name.includes('DP-MS') || prod.name.includes('メカニカルスプレッダー') || prod.name.includes('スプレッダー'));
+        const isExcludedFromSerial = isSerialExcludedItem(prod, prod);
+        const keywordTracked = !isExcludedFromSerial && (
+          prod.name.includes('DP-5000') || prod.name.includes('バッテリー') ||
+          prod.name.includes('DP-MS') || prod.name.includes('メカニカルスプレッダー') || prod.name.includes('スプレッダー')
+        );
+        const isTracked = isExcludedFromSerial
+          ? false
+          : (isLegacyCoreSerialId(prod.id)
+              ? true
+              : (prod.hasSerial !== undefined ? Boolean(prod.hasSerial) : keywordTracked));
         list.push({
           id: `inv_${prod.id}`,
           itemId: prod.id,
@@ -12217,21 +12373,11 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
 
         const norm = getMasterKey(itName);
 
-        // 商品グループキーの特定
-        let groupKey = norm;
-        if (norm.includes('dp-5000') || norm.includes('ベーシックセット') || norm.includes('ket.ic.2b') || norm.includes('エレクトロパワー')) {
-          groupKey = 'grp_dp5000';
-        } else if (isDpMsMainItem(norm, it.itemId || it.productId || it.inventoryId)) {
-          groupKey = 'grp_dpms';
-        } else if (isDpEgMainItem(norm, it.itemId || it.productId || it.inventoryId)) {
-          groupKey = 'grp_dpeg';
-        } else if (isDpAcMainItem(norm, it.itemId || it.productId || it.inventoryId)) {
-          groupKey = 'grp_dpac';
-        } else if (isHicMainItem(norm, it.itemId || it.productId || it.inventoryId)) {
-          groupKey = 'grp_hic';
-        } else if (norm.includes('急速充電器')) {
-          groupKey = 'grp_charger';
-        }
+        // 商品グループキーの特定（オプション・枝番部品は絶対に本体グループに混入させない）
+        const docItemGroupKey = classifyDpStockGroupKey(it, it.itemId || it.productId || it.inventoryId || '');
+        let groupKey = (docItemGroupKey === 'grp_dp5000_bundle' || docItemGroupKey === 'grp_dp5000_body')
+          ? 'grp_dp5000'
+          : docItemGroupKey;
 
         shippedQtyMap[groupKey] = (shippedQtyMap[groupKey] || 0) + qty;
         shippedQtyMap[norm] = (shippedQtyMap[norm] || 0) + qty;
@@ -12266,10 +12412,10 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
         // 「納品請求書と紐づけしてない」もの
         const isUnlinked = !s.docNumber && !s.docId;
 
-        if (isNotStock && isUnlinked) {
+        if (isNotStock && isUnlinked && !isOptionOrSubPartItem(s)) {
           const sName = String(s.itemName || '').toUpperCase();
           let groupKey = 'other';
-          if (s.inventoryId === 'inv_dp5000_body' || (sName.includes('DP-5000') && !sName.includes('MS'))) {
+          if (s.inventoryId === 'inv_dp5000_body' || (sName.includes('DP-5000') && !sName.includes('MS') && !/DP[-−]?AC|DP[-−]?EG/.test(sName))) {
             groupKey = 'grp_dp5000';
           } else if (s.inventoryId === 'inv_2' || sName.includes('DP-MS') || sName.includes('スプレッダー')) {
             groupKey = 'grp_dpms';
@@ -12287,10 +12433,10 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
     const totalSerialOutMap = {};
     if (Array.isArray(serialList)) {
       serialList.forEach(s => {
-        if (!s || s.status === 'in_stock') return;
+        if (!s || s.status === 'in_stock' || isOptionOrSubPartItem(s)) return;
         const sName = String(s.itemName || '').toUpperCase();
         let groupKey = '';
-        if (s.inventoryId === 'inv_dp5000_body' || (sName.includes('DP-5000') && !sName.includes('MS'))) {
+        if (s.inventoryId === 'inv_dp5000_body' || (sName.includes('DP-5000') && !sName.includes('MS') && !/DP[-−]?AC|DP[-−]?EG/.test(sName))) {
           groupKey = 'grp_dp5000';
         } else if (s.inventoryId === 'inv_2' || sName.includes('DP-MS') || sName.includes('スプレッダー')) {
           groupKey = 'grp_dpms';
@@ -12316,26 +12462,8 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
 
     invList.forEach(item => {
       if (!item || !Array.isArray(item.history)) return;
-      const rawNorm = String(item.name || '').toLowerCase();
       const norm = getMasterKey(item.name);
-      const isBundle = item.id === 'inv_1' || item.type === 'bundle' || norm.includes('ベーシックセット');
-      const isChg = item.id === 'inv_dp5000_chg' || norm.includes('急速充電器') || norm.includes('充電器');
-      const isBatSK = !isChg && (item.id === 'inv_prod_1794209994433_ij47' || norm.includes('dpbtsk') || (norm.includes('バッテリー') && (rawNorm.includes('sk') || norm.includes('sk'))));
-      const isBatCS = !isChg && (item.id === 'inv_prod_1794209910003_eqxd' || norm.includes('dpbtcs') || (norm.includes('バッテリー') && (rawNorm.includes('cs') || norm.includes('cs'))));
-      const isBat = !isChg && (isBatSK || isBatCS || item.id === 'inv_dp5000_bat' || (norm.includes('バッテリー') && !isBundle));
-      const isBody = item.id === 'inv_dp5000_body' || (norm.includes('dp5000') && !isBundle && !isBat && !isChg && !norm.includes('スプレッダー') && !norm.includes('アクセサリー') && !norm.includes('3点引き'));
-
-      let groupKey = norm;
-      if (isBundle) groupKey = 'grp_dp5000_bundle';
-      else if (isBody) groupKey = 'grp_dp5000_body';
-      else if (isBatSK) groupKey = 'grp_dp5000_bat_sk';
-      else if (isBatCS) groupKey = 'grp_dp5000_bat_cs';
-      else if (isBat) groupKey = 'grp_dp5000_bat';
-      else if (isChg) groupKey = 'grp_dp5000_chg';
-      else if (isDpMsMainItem(norm, item.id)) groupKey = 'grp_dpms';
-      else if (isDpEgMainItem(norm, item.id)) groupKey = 'grp_dpeg';
-      else if (isDpAcMainItem(norm, item.id)) groupKey = 'grp_dpac';
-      else if (isHicMainItem(norm, item.id)) groupKey = 'grp_hic';
+      const groupKey = classifyDpStockGroupKey(item, item.id);
 
       let itemManualOut = 0;
       let itemAdjustDelta = 0;
@@ -12406,28 +12534,8 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
             if (!it) return;
             const itName = it.itemName || '';
             const itNorm = getMasterKey(itName);
-            const lotNorm = getMasterKey(lot.itemName || '');
-            const rawNorm = String(itName).toLowerCase();
-            const rawLotNorm = String(lot.itemName || '').toLowerCase();
-            const itIsBundle = it.itemId === 'inv_1' || itNorm.includes('ベーシックセット') || (itNorm.includes('dp5000') && itNorm.includes('セット'));
-            const isBasicSet = itIsBundle;
-            const itIsChg = it.itemId === 'inv_dp5000_chg' || itNorm.includes('急速充電器') || itNorm.includes('充電器');
-            const itIsBatSK = !itIsChg && (it.itemId === 'inv_prod_1794209994433_ij47' || itNorm.includes('dpbtsk') || (itNorm.includes('バッテリー') && (lotNum.includes('20261105') || lotNum.includes('20260324') || rawNorm.includes('sk') || rawLotNorm.includes('sk'))));
-            const itIsBatCS = !itIsChg && !itIsBatSK && (it.itemId === 'inv_prod_1794209910003_eqxd' || itNorm.includes('dpbtcs') || (itNorm.includes('バッテリー') && (rawNorm.includes('cs') || rawLotNorm.includes('cs'))));
-            const itIsBat = !itIsChg && (itIsBatSK || itIsBatCS || it.itemId === 'inv_dp5000_bat' || (itNorm.includes('バッテリー') && !itIsBundle));
-            const itIsBody = it.itemId === 'inv_dp5000_body' || (itNorm.includes('dp5000') && !itIsBundle && !itIsBat && !itIsChg && !itNorm.includes('スプレッダー') && !itNorm.includes('アクセサリー') && !itNorm.includes('3点引き'));
-
-            let groupKey = itNorm;
-            if (itIsBundle) groupKey = 'grp_dp5000_bundle';
-            else if (itIsBody) groupKey = 'grp_dp5000_body';
-            else if (itIsBatSK) groupKey = 'grp_dp5000_bat_sk';
-            else if (itIsBatCS) groupKey = 'grp_dp5000_bat_cs';
-            else if (itIsBat) groupKey = 'grp_dp5000_bat';
-            else if (itIsChg) groupKey = 'grp_dp5000_chg';
-            else if (isDpMsMainItem(itNorm, it.itemId)) groupKey = 'grp_dpms';
-            else if (isDpEgMainItem(itNorm, it.itemId)) groupKey = 'grp_dpeg';
-            else if (isDpAcMainItem(itNorm, it.itemId)) groupKey = 'grp_dpac';
-            else if (isHicMainItem(itNorm, it.itemId)) groupKey = 'grp_hic';
+            const groupKey = classifyDpStockGroupKey({ name: itName, sku: it.sku }, it.itemId, lotNum, itName);
+            const isBasicSet = groupKey === 'grp_dp5000_bundle';
 
             const q = Number(it.quantity || it.qty) || 0;
             totalInQtyMap[groupKey] = (totalInQtyMap[groupKey] || 0) + q;
@@ -12451,26 +12559,8 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
           // 単品ロットの場合
           const itName = lot.itemName || '';
           const itNorm = getMasterKey(itName);
-          const rawLotNorm = String(lot.itemName || '').toLowerCase();
-          const itIsBundle = lot.itemId === 'inv_1' || itNorm.includes('ベーシックセット') || (itNorm.includes('dp5000') && itNorm.includes('セット'));
-          const isBasicSet = itIsBundle;
-          const itIsChg = lot.itemId === 'inv_dp5000_chg' || itNorm.includes('急速充電器') || itNorm.includes('充電器');
-          const itIsBatSK = !itIsChg && (lot.itemId === 'inv_prod_1794209994433_ij47' || itNorm.includes('dpbtsk') || (itNorm.includes('バッテリー') && (lotNum.includes('20261105') || lotNum.includes('20260324') || rawLotNorm.includes('sk'))));
-          const itIsBatCS = !itIsChg && !itIsBatSK && (lot.itemId === 'inv_prod_1794209910003_eqxd' || itNorm.includes('dpbtcs') || (itNorm.includes('バッテリー') && rawLotNorm.includes('cs')));
-          const itIsBat = !itIsChg && (itIsBatSK || itIsBatCS || lot.itemId === 'inv_dp5000_bat' || (itNorm.includes('バッテリー') && !itIsBundle));
-          const itIsBody = lot.itemId === 'inv_dp5000_body' || (itNorm.includes('dp5000') && !itIsBundle && !itIsBat && !itIsChg && !itNorm.includes('スプレッダー') && !itNorm.includes('アクセサリー') && !itNorm.includes('3点引き'));
-
-          let groupKey = itNorm;
-          if (itIsBundle) groupKey = 'grp_dp5000_bundle';
-          else if (itIsBody) groupKey = 'grp_dp5000_body';
-          else if (itIsBatSK) groupKey = 'grp_dp5000_bat_sk';
-          else if (itIsBatCS) groupKey = 'grp_dp5000_bat_cs';
-          else if (itIsBat) groupKey = 'grp_dp5000_bat';
-          else if (itIsChg) groupKey = 'grp_dp5000_chg';
-          else if (isDpMsMainItem(itNorm, lot.itemId)) groupKey = 'grp_dpms';
-          else if (isDpEgMainItem(itNorm, lot.itemId)) groupKey = 'grp_dpeg';
-          else if (isDpAcMainItem(itNorm, lot.itemId)) groupKey = 'grp_dpac';
-          else if (isHicMainItem(itNorm, lot.itemId)) groupKey = 'grp_hic';
+          const groupKey = classifyDpStockGroupKey({ name: itName, sku: lot.sku }, lot.itemId, lotNum, itName);
+          const isBasicSet = groupKey === 'grp_dp5000_bundle';
 
           const q = Number(lot.quantity || lot.qty) || 0;
           totalInQtyMap[groupKey] = (totalInQtyMap[groupKey] || 0) + q;
@@ -12497,26 +12587,10 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
     const detailsList = [];
 
     invList.forEach(item => {
-      const rawNorm = String(item.name || '').toLowerCase();
       const norm = getMasterKey(item.name);
-      const isBundle = item.id === 'inv_1' || item.type === 'bundle' || norm.includes('ベーシックセット');
-      const isChg = item.id === 'inv_dp5000_chg' || norm.includes('急速充電器') || norm.includes('充電器');
-      const isBatSK = !isChg && (item.id === 'inv_prod_1794209994433_ij47' || norm.includes('dpbtsk') || (norm.includes('バッテリー') && (rawNorm.includes('sk') || norm.includes('sk'))));
-      const isBatCS = !isChg && (item.id === 'inv_prod_1794209910003_eqxd' || norm.includes('dpbtcs') || (norm.includes('バッテリー') && (rawNorm.includes('cs') || norm.includes('cs'))));
-      const isBat = !isChg && (isBatSK || isBatCS || item.id === 'inv_dp5000_bat' || (norm.includes('バッテリー') && !isBundle));
-      const isBody = item.id === 'inv_dp5000_body' || (norm.includes('dp5000') && !isBundle && !isBat && !isChg && !norm.includes('スプレッダー') && !norm.includes('アクセサリー') && !norm.includes('3点引き'));
-
-      let groupKey = norm;
-      if (isBundle) groupKey = 'grp_dp5000_bundle';
-      else if (isBody) groupKey = 'grp_dp5000_body';
-      else if (isBatSK) groupKey = 'grp_dp5000_bat_sk';
-      else if (isBatCS) groupKey = 'grp_dp5000_bat_cs';
-      else if (isBat) groupKey = 'grp_dp5000_bat';
-      else if (isChg) groupKey = 'grp_dp5000_chg';
-      else if (isDpMsMainItem(norm, item.id)) groupKey = 'grp_dpms';
-      else if (isDpEgMainItem(norm, item.id)) groupKey = 'grp_dpeg';
-      else if (isDpAcMainItem(norm, item.id)) groupKey = 'grp_dpac';
-      else if (isHicMainItem(norm, item.id)) groupKey = 'grp_hic';
+      const groupKey = classifyDpStockGroupKey(item, item.id);
+      const isBundle = groupKey === 'grp_dp5000_bundle';
+      const isBat = groupKey === 'grp_dp5000_bat' || groupKey === 'grp_dp5000_bat_sk' || groupKey === 'grp_dp5000_bat_cs';
 
       // ベーシックセットの単位は「セット」に自動正規化
       if (isBundle && item.unit !== 'セット') {
@@ -13213,6 +13287,8 @@ function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
 
       docItems.forEach(it => {
         if (!it) return;
+        // オプション品・非シリアル品目は備考欄(note)にN番号等があってもシリアル台帳へ絶対に紐付けない
+        if (isSerialExcludedItem(it)) return;
         const itemSerials = [];
 
         // ① assignedSerials から抽出
@@ -13613,16 +13689,19 @@ function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
   const targetKey = String(inventoryIdOrName || '').trim();
   const targetUpper = targetKey.toUpperCase();
 
-  const isTargetDp5000Body = targetKey === 'inv_dp5000_body' ||
-    (targetUpper.includes('DP-5000') && !targetUpper.includes('MS') && !targetUpper.includes('ベーシックセット') && !targetUpper.includes('バッテリー') && !targetUpper.includes('充電器'));
-  const isTargetChg = targetKey === 'inv_dp5000_chg' || targetUpper.includes('充電器') || targetUpper.includes('CHG');
+  const isTargetOption = isOptionOrSubPartItem(targetKey);
+  const isTargetDp5000Body = !isTargetOption && (
+    targetKey === 'inv_dp5000_body' ||
+    (targetUpper.includes('DP-5000') && !targetUpper.includes('MS') && !targetUpper.includes('ベーシックセット') && !targetUpper.includes('バッテリー') && !targetUpper.includes('充電器') && !/DP[-−]?AC|DP[-−]?EG/.test(targetUpper))
+  );
+  const isTargetChg = !isTargetOption && (targetKey === 'inv_dp5000_chg' || targetUpper.includes('充電器') || targetUpper.includes('CHG'));
 
   // バッテリー判定の細分化（DP-BT-CS, DP-BT-SK, 汎用バッテリー）
-  const isTargetBtCs = targetKey === 'inv_prod_1794209910003_eqxd' || targetKey === 'prod_1794209910003_eqxd' || targetUpper.includes('DP-BT-CS') || targetUpper.includes('BT-CS');
-  const isTargetBtSk = targetKey === 'inv_prod_1794209994433_ij47' || targetKey === 'prod_1794209994433_ij47' || targetUpper.includes('DP-BT-SK') || targetUpper.includes('BT-SK');
-  const isTargetBat = !isTargetChg && (isTargetBtCs || isTargetBtSk || targetKey === 'inv_dp5000_bat' || targetUpper.includes('バッテリー') || targetUpper.includes('BAT'));
+  const isTargetBtCs = !isTargetOption && (targetKey === 'inv_prod_1794209910003_eqxd' || targetKey === 'prod_1794209910003_eqxd' || targetUpper.includes('DP-BT-CS') || targetUpper.includes('BT-CS'));
+  const isTargetBtSk = !isTargetOption && (targetKey === 'inv_prod_1794209994433_ij47' || targetKey === 'prod_1794209994433_ij47' || targetUpper.includes('DP-BT-SK') || targetUpper.includes('BT-SK'));
+  const isTargetBat = !isTargetOption && !isTargetChg && (isTargetBtCs || isTargetBtSk || targetKey === 'inv_dp5000_bat' || targetUpper.includes('バッテリー') || targetUpper.includes('BAT'));
 
-  const isTargetMs = targetKey === 'inv_2' || targetUpper.includes('DP-MS') || targetUpper.includes('スプレッダー');
+  const isTargetMs = !isTargetOption && (targetKey === 'inv_2' || targetUpper.includes('DP-MS') || targetUpper.includes('スプレッダー'));
 
   // 汎用・新商品のための在庫ID / 商品ID / SKU / 正規化名の解決
   const normTargetName = targetKey ? getMasterKey(targetKey) : '';
@@ -13659,13 +13738,14 @@ function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
     const sNameUpper = sName.toUpperCase();
     const snUpper = String(s.serialNumber || '').trim().toUpperCase();
 
+    if (isOptionOrSubPartItem(s)) return false;
     const isThisChg = (sId === 'inv_dp5000_chg' || s.itemType === 'charger' || sNameUpper.includes('充電器') || (s.targetSku && s.targetSku.includes('CHG')));
     const batVariant = classifyBatteryVariant(s);
     const isThisBtCs = !isThisChg && batVariant === 'cs';
     const isThisBtSk = !isThisChg && batVariant === 'sk';
     const isThisBat = isThisBtCs || isThisBtSk || (sId === 'inv_dp5000_bat' || s.itemType === 'battery' || sNameUpper.includes('バッテリー') || s.isCompanyOnly);
     const isThisMs = !isThisChg && !isThisBat && (sId === 'inv_2' || sNameUpper.includes('DP-MS') || sNameUpper.includes('スプレッダー'));
-    const isThisDp5kBody = !isThisChg && !isThisBat && !isThisMs && (sId === 'inv_dp5000_body' || sNameUpper.includes('DP-5000') || /^N\s*\d{4,12}$/i.test(snUpper));
+    const isThisDp5kBody = !isThisChg && !isThisBat && !isThisMs && (sId === 'inv_dp5000_body' || (sNameUpper.includes('DP-5000') && !/DP[-−]?AC|DP[-−]?EG/.test(sNameUpper)) || /^N\s*\d{4,12}$/i.test(snUpper));
 
     // 1. DP-5000 本体の引当
     if (isTargetDp5000Body) {
@@ -13736,7 +13816,7 @@ function getAvailableBundleComponents() {
 
   // 1. 未セット化のDP-5000本体（在庫中および出荷済みの両方を含む）
   const availableBodies = serials.filter(s => {
-    if (!s) return false;
+    if (!s || isOptionOrSubPartItem(s)) return false;
     if (s.isBundled) return false;
     // 在庫中または出荷済みで未セット化のもの
     if (s.status !== 'in_stock' && s.status !== 'shipped') return false;
@@ -14388,24 +14468,10 @@ function getInventoryHistoryWithShipments(item, preloaded = null) {
   ].filter(Boolean));
   const histSkuUpper = String(item.sku || matchedProdForHist?.sku || '').trim().toUpperCase();
   const histNameEnKey = getMasterKey(item.nameEn || matchedProdForHist?.nameEn || '');
-  const isBundle = item.id === 'inv_1' || item.type === 'bundle' || norm.includes('ベーシックセット');
-  const isBatSK = item.id === 'inv_prod_1794209994433_ij47' || norm.includes('dp-bt-sk') || (norm.includes('バッテリー') && norm.includes('sk'));
-  const isBatCS = item.id === 'inv_prod_1794209910003_eqxd' || norm.includes('dp-bt-cs') || (norm.includes('バッテリー') && norm.includes('cs'));
-  const isBat = isBatSK || isBatCS || item.id === 'inv_dp5000_bat' || (norm.includes('バッテリー') && !isBundle);
-  const isChg = item.id === 'inv_dp5000_chg' || norm.includes('急速充電器');
-  const isBody = item.id === 'inv_dp5000_body' || (norm.includes('dp-5000') && !isBundle && !isBat && !isChg && !norm.includes('スプレッダー') && !norm.includes('アクセサリー') && !norm.includes('3点引き'));
-
-  let groupKey = norm;
-  if (isBundle) groupKey = 'grp_dp5000_bundle';
-  else if (isBody) groupKey = 'grp_dp5000_body';
-  else if (isBatSK) groupKey = 'grp_dp5000_bat_sk';
-  else if (isBatCS) groupKey = 'grp_dp5000_bat_cs';
-  else if (isBat) groupKey = 'grp_dp5000_bat';
-  else if (isChg) groupKey = 'grp_dp5000_chg';
-  else if (isDpMsMainItem(norm, item.id)) groupKey = 'grp_dpms';
-  else if (isDpEgMainItem(norm, item.id)) groupKey = 'grp_dpeg';
-  else if (isDpAcMainItem(norm, item.id)) groupKey = 'grp_dpac';
-  else if (isHicMainItem(norm, item.id)) groupKey = 'grp_hic';
+  const groupKey = classifyDpStockGroupKey(item, item.id);
+  const isBundle = groupKey === 'grp_dp5000_bundle';
+  const isBat = groupKey === 'grp_dp5000_bat' || groupKey === 'grp_dp5000_bat_sk' || groupKey === 'grp_dp5000_bat_cs';
+  const isChg = groupKey === 'grp_dp5000_chg';
 
   // 1. 基本履歴（手動出庫・ロット入庫・調整）
   const baseLogs = Array.isArray(item.history) ? [...item.history] : [];
@@ -14469,24 +14535,7 @@ function getInventoryHistoryWithShipments(item, preloaded = null) {
         l.items.forEach(it => {
           if (!it) return;
           const itNorm = getMasterKey(it.itemName || '');
-          const itIsBundle = it.itemId === 'inv_1' || itNorm.includes('ベーシックセット');
-          const itIsBatSK = it.itemId === 'inv_prod_1794209994433_ij47' || itNorm.includes('dp-bt-sk') || (itNorm.includes('バッテリー') && (lNum.includes('20261105') || lNum.includes('20260324') || itNorm.includes('sk')));
-          const itIsBatCS = !itIsBatSK && (it.itemId === 'inv_prod_1794209910003_eqxd' || itNorm.includes('dp-bt-cs') || (itNorm.includes('バッテリー') && itNorm.includes('cs')));
-          const itIsBat = itIsBatSK || itIsBatCS || it.itemId === 'inv_dp5000_bat' || (itNorm.includes('バッテリー') && !itIsBundle);
-          const itIsChg = it.itemId === 'inv_dp5000_chg' || itNorm.includes('急速充電器');
-          const itIsBody = it.itemId === 'inv_dp5000_body' || (itNorm.includes('dp-5000') && !itIsBundle && !itIsBat && !itIsChg && !itNorm.includes('スプレッダー') && !itNorm.includes('アクセサリー') && !itNorm.includes('3点引き'));
-
-          let itGk = itNorm;
-          if (itIsBundle) itGk = 'grp_dp5000_bundle';
-          else if (itIsBody) itGk = 'grp_dp5000_body';
-          else if (itIsBatSK) itGk = 'grp_dp5000_bat_sk';
-          else if (itIsBatCS) itGk = 'grp_dp5000_bat_cs';
-          else if (itIsBat) itGk = 'grp_dp5000_bat';
-          else if (itIsChg) itGk = 'grp_dp5000_chg';
-          else if (isDpMsMainItem(itNorm, it.itemId)) itGk = 'grp_dpms';
-          else if (isDpEgMainItem(itNorm, it.itemId)) itGk = 'grp_dpeg';
-          else if (isDpAcMainItem(itNorm, it.itemId)) itGk = 'grp_dpac';
-          else if (isHicMainItem(itNorm, it.itemId)) itGk = 'grp_hic';
+          const itGk = classifyDpStockGroupKey({ name: it.itemName || '', sku: it.sku }, it.itemId, lNum, it.itemName || '');
 
           let isLotMatch = false;
           if (it.itemId && (histMatchIds.has(it.itemId) || it.itemId === item.id || it.itemId === item.itemId)) {
@@ -14701,24 +14750,7 @@ function getInventoryHistoryWithShipments(item, preloaded = null) {
         if (/値引|割引|相殺|調整|特別値引|出精値引/i.test(itName)) return;
 
         const itNorm = getMasterKey(itName);
-        const itIsBundle = it.itemId === 'inv_1' || itNorm.includes('ベーシックセット') || itNorm.includes('ket.ic.2b') || itNorm.includes('エレクトロパワー');
-        const itIsBatSK = it.itemId === 'inv_prod_1794209994433_ij47' || itNorm.includes('dp-bt-sk') || (itNorm.includes('バッテリー') && itNorm.includes('sk'));
-        const itIsBatCS = it.itemId === 'inv_prod_1794209910003_eqxd' || itNorm.includes('dp-bt-cs') || (itNorm.includes('バッテリー') && itNorm.includes('cs'));
-        const itIsBat = itIsBatSK || itIsBatCS || it.itemId === 'inv_dp5000_bat' || (itNorm.includes('バッテリー') && !itIsBundle);
-        const itIsChg = it.itemId === 'inv_dp5000_chg' || itNorm.includes('急速充電器');
-        const itIsBody = it.itemId === 'inv_dp5000_body' || (itNorm.includes('dp-5000') && !itIsBundle && !itIsBat && !itIsChg && !itNorm.includes('スプレッダー') && !itNorm.includes('アクセサリー') && !itNorm.includes('3点引き'));
-
-        let itGk = itNorm;
-        if (itIsBundle) itGk = 'grp_dp5000_bundle';
-        else if (itIsBody) itGk = 'grp_dp5000_body';
-        else if (itIsBatSK) itGk = 'grp_dp5000_bat_sk';
-        else if (itIsBatCS) itGk = 'grp_dp5000_bat_cs';
-        else if (itIsBat) itGk = 'grp_dp5000_bat';
-        else if (itIsChg) itGk = 'grp_dp5000_chg';
-        else if (isDpMsMainItem(itNorm, it.itemId)) itGk = 'grp_dpms';
-        else if (isDpEgMainItem(itNorm, it.itemId)) itGk = 'grp_dpeg';
-        else if (isDpAcMainItem(itNorm, it.itemId)) itGk = 'grp_dpac';
-        else if (isHicMainItem(itNorm, it.itemId)) itGk = 'grp_hic';
+        const itGk = classifyDpStockGroupKey(it, it.itemId || it.productId || it.inventoryId || '');
 
         let isMatch = false;
         let itemQty = Number(it.quantity) || 0;
@@ -14915,6 +14947,10 @@ if (typeof window !== 'undefined') {
   window.recalculateMissingDocCostsFromInventory = recalculateMissingDocCostsFromInventory;
   window.getInventoryDocUsage = getInventoryDocUsage;
   window.resolveInventoryItemForSerial = resolveInventoryItemForSerial;
+  window.isOptionOrSubPartItem = isOptionOrSubPartItem;
+  window.isSerialExcludedItem = isSerialExcludedItem;
+  window.isLegacyCoreSerialId = isLegacyCoreSerialId;
+  window.classifyDpStockGroupKey = classifyDpStockGroupKey;
   window.sortInventoryListByDocUsage = sortInventoryListByDocUsage;
   window.sortInventoryLotsNewestFirst = sortInventoryLotsNewestFirst;
   window.getLastPullAllOnlineAt = getLastPullAllOnlineAt;
@@ -21080,16 +21116,19 @@ function classifySerialTargetItem(itemOrName) {
   const name = isObj ? String(itemOrName.name || '') : String(itemOrName);
   const sku = isObj ? String(itemOrName.sku || '') : '';
   const unitPrice = isObj ? Number(itemOrName.unitPrice) : 0;
-  const upper = `${sku} ${name}`.toUpperCase();
+  const upper = `${sku} ${name}`.toUpperCase().replace(/\u2212/g, '-');
 
   if (!upper.trim()) return null;
   if (unitPrice < 0 || /値引き|値引|調整|修理|オーバーホール|工賃|送料|手数料/.test(name)) return null;
 
+  // オプション品・枝番部品（DP-5000 延長パイプオプション等）は絶対に本体・バッテリー判定しない
+  if (typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem(itemOrName)) return null;
+
   if (/DP-BT-CS|BT-CS/i.test(upper)) return 'battery_cs';
   if (/DP-BT-SK|BT-SK/i.test(upper)) return 'battery_sk';
 
-  // 非シリアル品（DP-AC, DP-EG, HIC-025 等）が誤ってDP-5000判定されないよう除外
-  if (/DP-AC|DP-EG|HIC-025|アクセサリー|アタッチメント|クランプ/i.test(upper)) return null;
+  // 非シリアル品（DP-AC, DP-EG, HIC-025, オプション類等）が誤ってDP-5000判定されないよう除外
+  if (/DP-?AC|DP-?EG|HIC-?025|アクセサリー|アタッチメント|クランプ|オプション|OPTION|3点引き|３点引き/i.test(upper)) return null;
 
   // セット品は品名に「バッテリー２個」等を含むため、汎用バッテリー判定より先に評価する
   if (/ベーシックセット|KET\.IC\.2B|エレクトロパワー|セット品/i.test(upper)) return 'bundle';
@@ -21140,12 +21179,16 @@ function resolveInventoryItemForDocItem(item, invList = null) {
   const skuUpper = String(itemObj.sku || '').trim().toUpperCase();
   const itemKey = typeof getMasterKey === 'function' ? getMasterKey(itemName) : itemName.trim().toLowerCase();
 
-  // 1. SKU一致（明細sku または 品名に含まれる在庫SKU）
+  // 1. SKU一致（明細sku一致 または オプション以外の商品における品名内の単語境界一致）
+  const isOptionLine = typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem(itemObj);
   let found = list.find(c => {
     if (!c || c.type === 'bundle') return false;
     const cSku = String(c.sku || '').trim().toUpperCase();
     if (!cSku) return false;
-    return (skuUpper && cSku === skuUpper) || upperName.includes(cSku);
+    if (skuUpper && cSku === skuUpper) return true;
+    if (isOptionLine || (typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem(c))) return false;
+    const escaped = cSku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s\\u3000(\\[【])${escaped}(?=$|[\\s\\u3000)\\]】])`, 'i').test(upperName);
   });
   if (found) return found;
 
@@ -21192,10 +21235,13 @@ window.resolveInventoryItemForDocItem = resolveInventoryItemForDocItem;
  */
 function isSerialTargetItem(nameOrItem = '') {
   if (!nameOrItem) return false;
+  if (typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(nameOrItem)) {
+    return false;
+  }
   if (typeof nameOrItem === 'object' && nameOrItem.hasSerial === true) return true;
   if (classifySerialTargetItem(nameOrItem) !== null) return true;
   const invComp = resolveInventoryItemForDocItem(nameOrItem);
-  return !!(invComp && invComp.hasSerial);
+  return !!(invComp && invComp.hasSerial && !(typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(invComp)));
 }
 window.isSerialTargetItem = isSerialTargetItem;
 
@@ -21604,9 +21650,11 @@ function renderItemInputCards() {
         </div>
         <div class="item-actions" style="display: flex; align-items: center; gap: 6px;">
           ${!isDiscount ? `
+            ${isSerialTarget ? `
             <button type="button" class="btn-assign-serial" data-index="${index}" style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.725rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; border: 1px solid ${item.assignedSerials && item.assignedSerials.length > 0 ? '#059669' : '#cbd5e1'}; background: ${item.assignedSerials && item.assignedSerials.length > 0 ? '#ecfdf5' : '#ffffff'}; color: ${item.assignedSerials && item.assignedSerials.length > 0 ? '#047857' : '#334155'}; font-weight: ${item.assignedSerials && item.assignedSerials.length > 0 ? '700' : '600'};" title="出荷する個体のシリアル番号を引き当て、ロット仕入原価を売上原価に連動">
               🔢 ${item.assignedSerials && item.assignedSerials.length > 0 ? `引当済 (${item.assignedSerials.length}点 / 原価 ¥${Number(item.assignedCogs || item.costPrice || 0).toLocaleString()})` : 'シリアル引当'}
             </button>
+            ` : ''}
             <button type="button" class="btn-save-to-master" title="この商品を商品マスタに登録">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
               マスタ登録
@@ -22171,9 +22219,21 @@ function renderItemInputCards() {
     inputName.addEventListener('input', () => {
       const prevIsTarget = isSerialTargetItem(item);
       item.name = inputName.value;
+      const matched = (typeof findItemMasterByName === 'function') ? findItemMasterByName(item.name.trim()) : null;
+      if (matched) {
+        item.itemId = matched.id || item.itemId || '';
+        item.productId = matched.id || item.productId || '';
+        if (matched.sku) item.sku = matched.sku;
+        item.hasSerial = Boolean(matched.hasSerial);
+      } else {
+        delete item.hasSerial;
+      }
       const nowIsTarget = isSerialTargetItem(item);
       if (nowIsTarget && !item.serialNumber) {
         autoAssignYoungestSerialIfNeeded(item, currentDoc.items);
+      } else if (!nowIsTarget) {
+        item.serialNumber = '';
+        item.assignedSerials = [];
       }
       if (prevIsTarget !== nowIsTarget) {
         // シリアル記入欄の表示トグルのためカードを再描画
@@ -22187,9 +22247,15 @@ function renderItemInputCards() {
       if (!val) return;
       const matched = (typeof findItemMasterByName === 'function') ? findItemMasterByName(val) : null;
       if (matched) {
+        const prevIsTarget = isSerialTargetItem(item);
         if (!item.itemId) item.itemId = matched.id || '';
         if (!item.productId) item.productId = matched.id || '';
         if (!item.sku && matched.sku) item.sku = matched.sku;
+        item.hasSerial = Boolean(matched.hasSerial);
+        if (!isSerialTargetItem(item)) {
+          item.serialNumber = '';
+          item.assignedSerials = [];
+        }
         // 単価が未入力または0の場合、商品マスタの固定価格をデフォルト値として自動投入
         if (!Number(inputPrice.value)) {
           inputPrice.value = matched.unitPrice;
@@ -22204,6 +22270,9 @@ function renderItemInputCards() {
           }
           handleItemChange();
           showToast(`商品マスタから「${matched.name}」の標準単価 (¥${matched.unitPrice.toLocaleString()}) を反映しました`, 'info');
+        }
+        if (prevIsTarget !== isSerialTargetItem(item)) {
+          renderItemInputCards();
         }
       }
     });
@@ -32279,12 +32348,16 @@ function removeLotItemRow(rowId) {
 
 function isItemSerialTracked(item) {
   if (!item) return false;
-  const name = String(item.name || item.itemName || '').toUpperCase();
+  if (typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(item)) {
+    return false;
+  }
+  const name = String(item.name || item.itemName || '').toUpperCase().replace(/\u2212/g, '-');
   const id = String(item.id || item.itemId || '');
 
-  // DP-EG、DP-AC、クランプ等はシリアル追跡対象外
+  // DP-EG、DP-AC、クランプ、オプション等はシリアル追跡対象外
   if (name.includes('DP-EG') || name.includes('3点引き') || name.includes('アタッチメント') ||
-    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ')) {
+    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ') ||
+    name.includes('オプション') || name.includes('OPTION')) {
     return false;
   }
   const isLegacyFixedSerialId = (id === 'inv_1' || id === 'inv_2' || id === 'inv_dp5000_body' || id === 'inv_dp5000_bat' || id === 'inv_dp5000_chg');
@@ -32319,10 +32392,13 @@ window.isBundleLotRow = isBundleLotRow;
 
 function isLotRowRequireSerial(r) {
   if (!r) return false;
-  const name = String(r.itemName || r.name || '').toUpperCase();
-  const id = String(r.itemId || r.id || '');
+  if (typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(r)) {
+    return false;
+  }
+  const name = String(r.itemName || r.name || '').toUpperCase().replace(/\u2212/g, '-');
   if (name.includes('DP-EG') || name.includes('3点引き') || name.includes('アタッチメント') ||
-    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ')) {
+    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ') ||
+    name.includes('オプション') || name.includes('OPTION')) {
     return false;
   }
   return Boolean(r.hasSerial || isBundleLotRow(r) || isItemSerialTracked(r));
@@ -34145,8 +34221,10 @@ window.getBundlePartsList = getBundlePartsList;
  * シリアル選択select要素のロール種別（本体・バッテリー・充電器・その他）を判定
  */
 function classifySerialSelectRole(compName = '', compId = '') {
-  const upper = String(compName || '').toUpperCase();
+  if (typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem({ name: compName })) return 'other';
+  const upper = String(compName || '').toUpperCase().replace(/\u2212/g, '-');
   const idUpper = String(compId || '').toUpperCase();
+  if (/DP-?AC|DP-?EG|HIC-?025|オプション|OPTION/.test(upper)) return 'other';
   if (idUpper === 'INV_DP5000_CHG' || upper.includes('充電器') || upper.includes('CHG')) return 'charger';
   if (
     idUpper === 'INV_DP5000_BAT' ||
@@ -34202,6 +34280,10 @@ function openSerialAssignModal(itemIndex, modalOpts = {}) {
   if (!DOM.serialAssignModal) return;
   const item = currentDoc.items[itemIndex];
   if (!item) return;
+  if (!isSerialTargetItem(item)) {
+    showToast('この商品はシリアル番号管理の対象外です', 'info');
+    return;
+  }
 
   const { preserveFilter = false, draftSelections = null } = modalOpts || {};
   const chkIncludeNonStock = document.getElementById('chkSerialAssignIncludeNonStock');

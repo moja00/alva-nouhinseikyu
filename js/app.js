@@ -117,7 +117,10 @@ import {
   classifyBatteryVariant,
   resolveInventoryItemForSerial,
   sortInventoryListByDocUsage,
-  sortInventoryLotsNewestFirst
+  sortInventoryLotsNewestFirst,
+  isOptionOrSubPartItem,
+  isSerialExcludedItem,
+  isLegacyCoreSerialId
 } from './storage.js';
 
 import {
@@ -4636,16 +4639,19 @@ function classifySerialTargetItem(itemOrName) {
   const name = isObj ? String(itemOrName.name || '') : String(itemOrName);
   const sku = isObj ? String(itemOrName.sku || '') : '';
   const unitPrice = isObj ? Number(itemOrName.unitPrice) : 0;
-  const upper = `${sku} ${name}`.toUpperCase();
+  const upper = `${sku} ${name}`.toUpperCase().replace(/\u2212/g, '-');
 
   if (!upper.trim()) return null;
   if (unitPrice < 0 || /値引き|値引|調整|修理|オーバーホール|工賃|送料|手数料/.test(name)) return null;
 
+  // オプション品・枝番部品（DP-5000 延長パイプオプション等）は絶対に本体・バッテリー判定しない
+  if (typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem(itemOrName)) return null;
+
   if (/DP-BT-CS|BT-CS/i.test(upper)) return 'battery_cs';
   if (/DP-BT-SK|BT-SK/i.test(upper)) return 'battery_sk';
 
-  // 非シリアル品（DP-AC, DP-EG, HIC-025 等）が誤ってDP-5000判定されないよう除外
-  if (/DP-AC|DP-EG|HIC-025|アクセサリー|アタッチメント|クランプ/i.test(upper)) return null;
+  // 非シリアル品（DP-AC, DP-EG, HIC-025, オプション類等）が誤ってDP-5000判定されないよう除外
+  if (/DP-?AC|DP-?EG|HIC-?025|アクセサリー|アタッチメント|クランプ|オプション|OPTION|3点引き|３点引き/i.test(upper)) return null;
 
   // セット品は品名に「バッテリー２個」等を含むため、汎用バッテリー判定より先に評価する
   if (/ベーシックセット|KET\.IC\.2B|エレクトロパワー|セット品/i.test(upper)) return 'bundle';
@@ -4696,12 +4702,16 @@ function resolveInventoryItemForDocItem(item, invList = null) {
   const skuUpper = String(itemObj.sku || '').trim().toUpperCase();
   const itemKey = typeof getMasterKey === 'function' ? getMasterKey(itemName) : itemName.trim().toLowerCase();
 
-  // 1. SKU一致（明細sku または 品名に含まれる在庫SKU）
+  // 1. SKU一致（明細sku一致 または オプション以外の商品における品名内の単語境界一致）
+  const isOptionLine = typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem(itemObj);
   let found = list.find(c => {
     if (!c || c.type === 'bundle') return false;
     const cSku = String(c.sku || '').trim().toUpperCase();
     if (!cSku) return false;
-    return (skuUpper && cSku === skuUpper) || upperName.includes(cSku);
+    if (skuUpper && cSku === skuUpper) return true;
+    if (isOptionLine || (typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem(c))) return false;
+    const escaped = cSku.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s\\u3000(\\[【])${escaped}(?=$|[\\s\\u3000)\\]】])`, 'i').test(upperName);
   });
   if (found) return found;
 
@@ -4748,10 +4758,13 @@ window.resolveInventoryItemForDocItem = resolveInventoryItemForDocItem;
  */
 function isSerialTargetItem(nameOrItem = '') {
   if (!nameOrItem) return false;
+  if (typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(nameOrItem)) {
+    return false;
+  }
   if (typeof nameOrItem === 'object' && nameOrItem.hasSerial === true) return true;
   if (classifySerialTargetItem(nameOrItem) !== null) return true;
   const invComp = resolveInventoryItemForDocItem(nameOrItem);
-  return !!(invComp && invComp.hasSerial);
+  return !!(invComp && invComp.hasSerial && !(typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(invComp)));
 }
 window.isSerialTargetItem = isSerialTargetItem;
 
@@ -5160,9 +5173,11 @@ function renderItemInputCards() {
         </div>
         <div class="item-actions" style="display: flex; align-items: center; gap: 6px;">
           ${!isDiscount ? `
+            ${isSerialTarget ? `
             <button type="button" class="btn-assign-serial" data-index="${index}" style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.725rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; border: 1px solid ${item.assignedSerials && item.assignedSerials.length > 0 ? '#059669' : '#cbd5e1'}; background: ${item.assignedSerials && item.assignedSerials.length > 0 ? '#ecfdf5' : '#ffffff'}; color: ${item.assignedSerials && item.assignedSerials.length > 0 ? '#047857' : '#334155'}; font-weight: ${item.assignedSerials && item.assignedSerials.length > 0 ? '700' : '600'};" title="出荷する個体のシリアル番号を引き当て、ロット仕入原価を売上原価に連動">
               🔢 ${item.assignedSerials && item.assignedSerials.length > 0 ? `引当済 (${item.assignedSerials.length}点 / 原価 ¥${Number(item.assignedCogs || item.costPrice || 0).toLocaleString()})` : 'シリアル引当'}
             </button>
+            ` : ''}
             <button type="button" class="btn-save-to-master" title="この商品を商品マスタに登録">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
               マスタ登録
@@ -5727,9 +5742,21 @@ function renderItemInputCards() {
     inputName.addEventListener('input', () => {
       const prevIsTarget = isSerialTargetItem(item);
       item.name = inputName.value;
+      const matched = (typeof findItemMasterByName === 'function') ? findItemMasterByName(item.name.trim()) : null;
+      if (matched) {
+        item.itemId = matched.id || item.itemId || '';
+        item.productId = matched.id || item.productId || '';
+        if (matched.sku) item.sku = matched.sku;
+        item.hasSerial = Boolean(matched.hasSerial);
+      } else {
+        delete item.hasSerial;
+      }
       const nowIsTarget = isSerialTargetItem(item);
       if (nowIsTarget && !item.serialNumber) {
         autoAssignYoungestSerialIfNeeded(item, currentDoc.items);
+      } else if (!nowIsTarget) {
+        item.serialNumber = '';
+        item.assignedSerials = [];
       }
       if (prevIsTarget !== nowIsTarget) {
         // シリアル記入欄の表示トグルのためカードを再描画
@@ -5743,9 +5770,15 @@ function renderItemInputCards() {
       if (!val) return;
       const matched = (typeof findItemMasterByName === 'function') ? findItemMasterByName(val) : null;
       if (matched) {
+        const prevIsTarget = isSerialTargetItem(item);
         if (!item.itemId) item.itemId = matched.id || '';
         if (!item.productId) item.productId = matched.id || '';
         if (!item.sku && matched.sku) item.sku = matched.sku;
+        item.hasSerial = Boolean(matched.hasSerial);
+        if (!isSerialTargetItem(item)) {
+          item.serialNumber = '';
+          item.assignedSerials = [];
+        }
         // 単価が未入力または0の場合、商品マスタの固定価格をデフォルト値として自動投入
         if (!Number(inputPrice.value)) {
           inputPrice.value = matched.unitPrice;
@@ -5760,6 +5793,9 @@ function renderItemInputCards() {
           }
           handleItemChange();
           showToast(`商品マスタから「${matched.name}」の標準単価 (¥${matched.unitPrice.toLocaleString()}) を反映しました`, 'info');
+        }
+        if (prevIsTarget !== isSerialTargetItem(item)) {
+          renderItemInputCards();
         }
       }
     });
@@ -15835,12 +15871,16 @@ function removeLotItemRow(rowId) {
 
 function isItemSerialTracked(item) {
   if (!item) return false;
-  const name = String(item.name || item.itemName || '').toUpperCase();
+  if (typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(item)) {
+    return false;
+  }
+  const name = String(item.name || item.itemName || '').toUpperCase().replace(/\u2212/g, '-');
   const id = String(item.id || item.itemId || '');
 
-  // DP-EG、DP-AC、クランプ等はシリアル追跡対象外
+  // DP-EG、DP-AC、クランプ、オプション等はシリアル追跡対象外
   if (name.includes('DP-EG') || name.includes('3点引き') || name.includes('アタッチメント') ||
-    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ')) {
+    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ') ||
+    name.includes('オプション') || name.includes('OPTION')) {
     return false;
   }
   const isLegacyFixedSerialId = (id === 'inv_1' || id === 'inv_2' || id === 'inv_dp5000_body' || id === 'inv_dp5000_bat' || id === 'inv_dp5000_chg');
@@ -15875,10 +15915,13 @@ window.isBundleLotRow = isBundleLotRow;
 
 function isLotRowRequireSerial(r) {
   if (!r) return false;
-  const name = String(r.itemName || r.name || '').toUpperCase();
-  const id = String(r.itemId || r.id || '');
+  if (typeof isSerialExcludedItem === 'function' && isSerialExcludedItem(r)) {
+    return false;
+  }
+  const name = String(r.itemName || r.name || '').toUpperCase().replace(/\u2212/g, '-');
   if (name.includes('DP-EG') || name.includes('3点引き') || name.includes('アタッチメント') ||
-    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ')) {
+    name.includes('DP-AC') || name.includes('アクセサリー') || name.includes('クランプ') ||
+    name.includes('オプション') || name.includes('OPTION')) {
     return false;
   }
   return Boolean(r.hasSerial || isBundleLotRow(r) || isItemSerialTracked(r));
@@ -17701,8 +17744,10 @@ window.getBundlePartsList = getBundlePartsList;
  * シリアル選択select要素のロール種別（本体・バッテリー・充電器・その他）を判定
  */
 function classifySerialSelectRole(compName = '', compId = '') {
-  const upper = String(compName || '').toUpperCase();
+  if (typeof isOptionOrSubPartItem === 'function' && isOptionOrSubPartItem({ name: compName })) return 'other';
+  const upper = String(compName || '').toUpperCase().replace(/\u2212/g, '-');
   const idUpper = String(compId || '').toUpperCase();
+  if (/DP-?AC|DP-?EG|HIC-?025|オプション|OPTION/.test(upper)) return 'other';
   if (idUpper === 'INV_DP5000_CHG' || upper.includes('充電器') || upper.includes('CHG')) return 'charger';
   if (
     idUpper === 'INV_DP5000_BAT' ||
@@ -17758,6 +17803,10 @@ function openSerialAssignModal(itemIndex, modalOpts = {}) {
   if (!DOM.serialAssignModal) return;
   const item = currentDoc.items[itemIndex];
   if (!item) return;
+  if (!isSerialTargetItem(item)) {
+    showToast('この商品はシリアル番号管理の対象外です', 'info');
+    return;
+  }
 
   const { preserveFilter = false, draftSelections = null } = modalOpts || {};
   const chkIncludeNonStock = document.getElementById('chkSerialAssignIncludeNonStock');
