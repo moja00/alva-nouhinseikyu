@@ -9106,8 +9106,8 @@ export function syncBundledBatteriesWithParents(list) {
             s.docId = parent.docId;
             changed = true;
           }
-        } else if (parent.status === 'in_stock') {
-          // 親本体が在庫中の場合: 子部品はセット組込中（bundled）とし、誤った出荷情報・伝票番号をクリア
+        } else if (parent.status === 'in_stock' || (parent.status === 'bundled' && !parent.bundledWith && !parent.docNumber && !parent.docId)) {
+          // 親本体が在庫中または未出荷セット組中の場合: 子部品はセット組込中（bundled）とし、誤った出荷情報・伝票番号をクリア
           if (s.status !== 'bundled') {
             s.status = 'bundled';
             changed = true;
@@ -9678,7 +9678,9 @@ export function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
 
   return list.filter(s => {
     if (!s) return false;
-    if (!options?.includeNonStock && s.status !== 'in_stock') return false;
+    // 自分自身がセット組込済の親製品（bundled かつ他本体に組込済でない・未出荷）は、通常引当でも選択可能にする
+    const isBundledParentSet = (s.status === 'bundled' && !s.bundledWith && !s.docNumber && !s.docId);
+    if (!options?.includeNonStock && s.status !== 'in_stock' && !isBundledParentSet) return false;
 
     const sId = String(s.itemId || s.inventoryId || '').trim();
     const sName = String(s.itemName || '').trim();
@@ -9699,7 +9701,7 @@ export function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
       if (!isThisDp5kBody) return false;
       // 新規キッティング専用（onlyUnbundled: true）の時のみ未セット品に絞る。
       // 納品書・請求書からの引当では、保守から戻した本体やセット品化済本体も含めすべて選択可能！
-      if (options.onlyUnbundled && s.isBundled) return false;
+      if (options.onlyUnbundled && (s.isBundled || s.status === 'bundled')) return false;
       return true;
     }
 
@@ -9734,6 +9736,7 @@ export function getAvailableSerialsByItem(inventoryIdOrName, options = {}) {
     }
 
     // 5. 完全一致または汎用・新商品フォールバック（ID/SKU/正規化名）
+    if (!options?.includeNonStock && s.status === 'bundled' && !s.isBundled) return false;
     const sItemId = String(s.itemId || '').trim();
     const sInvId = String(s.inventoryId || '').trim();
     const sSkuUpper = String(s.sku || '').trim().toUpperCase();

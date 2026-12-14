@@ -4866,10 +4866,21 @@ function getYoungestAvailableSerials(itemNameOrObj = '', count = 1, excludeSeria
     : [];
 
   const excludeUpper = new Set((excludeSerials || []).map(x => String(x || '').trim().toUpperCase()).filter(Boolean));
-  const matched = available.filter(s => s && s.serialNumber && !excludeUpper.has(String(s.serialNumber).trim().toUpperCase()));
+  const matched = available.filter(s => {
+    if (!s || !s.serialNumber) return false;
+    if (excludeUpper.has(String(s.serialNumber).trim().toUpperCase())) return false;
+    // デモ機・寄贈・社内在庫管理用などの注記付きシリアルは自動若番割当から除外（手動モーダルでは選択可能）
+    if (/デモ機|寄贈|在庫管理用|保守|不良|廃棄/.test(String(s.note || ''))) return false;
+    return true;
+  });
 
-  // 若番順（自然昇順ソート）
+  const preferBundledFirst = (kind === 'bundle');
+  // 役割一致（セット品明細はセット組本体優先、単品明細は未セット在庫中優先）＋ 若番昇順ソート
   matched.sort((a, b) => {
+    const isBundA = (a.status === 'bundled' || !!a.isBundled) ? 0 : 1;
+    const isBundB = (b.status === 'bundled' || !!b.isBundled) ? 0 : 1;
+    const prefDiff = preferBundledFirst ? (isBundA - isBundB) : (isBundB - isBundA);
+    if (prefDiff !== 0) return prefDiff;
     return (a.serialNumber || '').localeCompare(b.serialNumber || '', undefined, { numeric: true, sensitivity: 'base' });
   });
 
@@ -17795,6 +17806,47 @@ function formatSerialStatusTag(s, expectedBodySn = '') {
   return ` [${s.status}]`;
 }
 
+function extractCompactSerialNoteTag(noteStr) {
+  if (!noteStr) return '';
+  const cleaned = String(noteStr)
+    .replace(/\[セット構成:[^\]]*\]/g, '')
+    .replace(/\[セット仕入品:[^\]]*\]/g, '')
+    .replace(/\[DP-5000\([^)]+\)と共に出荷\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 18 ? cleaned.slice(0, 18) + '…' : cleaned;
+}
+
+function isSpecialPurposeSerial(s) {
+  return Boolean(s && /デモ機|寄贈|在庫管理用|保守|不良|廃棄/.test(String(s.note || '')));
+}
+
+function sortSerialOptionsForModal(list, { preferBundledParent = false } = {}) {
+  return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+    const specA = isSpecialPurposeSerial(a) ? 1 : 0;
+    const specB = isSpecialPurposeSerial(b) ? 1 : 0;
+    if (specA !== specB) return specA - specB;
+
+    const statusRank = (s) => {
+      if (!s) return 9;
+      const isAvailBundledParent = (s.status === 'bundled' && !s.bundledWith);
+      if (preferBundledParent) {
+        if (isAvailBundledParent) return 0;
+        if (s.status === 'in_stock') return 1;
+      } else {
+        if (s.status === 'in_stock') return 0;
+        if (isAvailBundledParent) return 1;
+      }
+      if (s.status === 'bundled') return 2;
+      return 3;
+    };
+    const rDiff = statusRank(a) - statusRank(b);
+    if (rDiff !== 0) return rDiff;
+    return String(a.serialNumber || '').localeCompare(String(b.serialNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
 function buildSerialOptionHtml(s, isSelected, compRole, expectedSku = '') {
   const sCost = resolveSerialUnitCostFromLots(s) || Number(s.costPrice || s.unitCost || 0);
   const costStr = sCost ? `(確定原価: ¥${sCost.toLocaleString()})` : '';
@@ -17808,9 +17860,11 @@ function buildSerialOptionHtml(s, isSelected, compRole, expectedSku = '') {
     ? ' [✅ 伝票引当済]'
     : (s.isCurrentBodyChild ? ' [🔗 本体組込]' : '');
   const statusTag = (!isSelected && !s.isCurrentDocAssigned) ? formatSerialStatusTag(s) : '';
+  const noteTagText = extractCompactSerialNoteTag(s.note);
+  const noteTag = noteTagText ? ` [📝 ${escapeHtml(noteTagText)}]` : '';
   const lotStr = s.lotNumber ? ` [ロット: ${escapeHtml(s.lotNumber)}]` : '';
   return `<option value="${escapeHtml(s.serialNumber)}" data-cost="${sCost}" ${isSelected ? 'selected' : ''}>
-    ${escapeHtml(s.serialNumber)}${assignedTag}${statusTag}${mismatchTag}${skuTag}${setTag} ${costStr}${lotStr}
+    ${escapeHtml(s.serialNumber)}${assignedTag}${statusTag}${mismatchTag}${skuTag}${setTag}${noteTag} ${costStr}${lotStr}
   </option>`;
 }
 
@@ -17952,13 +18006,10 @@ function openSerialAssignModal(itemIndex, modalOpts = {}) {
       if (comp && comp.hasSerial) {
         // セット品内のバッテリーは CS/SK どちらの在庫バッテリーも組込・選択可能にする
         const lookupKey = compRole === 'battery' ? 'inv_dp5000_bat' : comp.id;
-        let availableSerials = getAvailableSerialsByItem(lookupKey, { includeNonStock });
-        if (includeNonStock) {
-          availableSerials = [...availableSerials].sort((a, b) => {
-            const rank = (s) => (s.status === 'in_stock' ? 0 : s.status === 'bundled' ? 1 : 2);
-            return rank(a) - rank(b) || String(a.serialNumber || '').localeCompare(String(b.serialNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
-          });
-        }
+        let availableSerials = sortSerialOptionsForModal(
+          getAvailableSerialsByItem(lookupKey, { includeNonStock }),
+          { preferBundledParent: compRole === 'body' }
+        );
 
         // この部品に対応する既存割り当てシリアルおよび台帳紐付・本体組込シリアルを取得
         const assignedForThisComp = currentlyAssigned.filter(a => {
@@ -18051,17 +18102,10 @@ function openSerialAssignModal(itemIndex, modalOpts = {}) {
     const expectedSku = comp ? String(comp.sku || '').trim().toUpperCase() : '';
     const needQty = Math.max(1, Math.round(qty));
 
-    let availableSerials = comp ? getAvailableSerialsByItem(comp.id, { includeNonStock }) : [];
-    // 若番順（昇順、在庫外含む場合は在庫中優先）に並べて選択しやすくする
-    availableSerials = [...availableSerials].sort((a, b) => {
-      if (includeNonStock) {
-        const rank = (s) => (s.status === 'in_stock' ? 0 : s.status === 'bundled' ? 1 : 2);
-        const rDiff = rank(a) - rank(b);
-        if (rDiff !== 0) return rDiff;
-      }
-      return String(a.serialNumber || '').localeCompare(String(b.serialNumber || ''), undefined, { numeric: true, sensitivity: 'base' });
-    });
-    const inStockCount = availableSerials.filter(s => s.status === 'in_stock').length;
+    let availableSerials = comp
+      ? sortSerialOptionsForModal(getAvailableSerialsByItem(comp.id, { includeNonStock }), { preferBundledParent: false })
+      : [];
+    const inStockCount = availableSerials.filter(s => s.status === 'in_stock' || (s.status === 'bundled' && !s.bundledWith && !s.docNumber && !s.docId)).length;
 
     // ★ 既にこの伝票に紐付いているシリアルを必ず選択肢の先頭に追加！
     [...currentlyAssigned, ...extraRelatedSerials.filter(s => !comp || matchSerialForDocLine(s, item, itemKind, comp))].forEach(assigned => {
@@ -18146,17 +18190,19 @@ function openSerialAssignModal(itemIndex, modalOpts = {}) {
       const bodyObj = allSerials.find(s => s && String(s.serialNumber).trim().toUpperCase() === selectedBodySn.trim().toUpperCase());
       if (!bodyObj) return;
 
+      const selectedBodyUpper = selectedBodySn.trim().toUpperCase();
       const batSns = Array.isArray(bodyObj.batterySerials) && bodyObj.batterySerials.length > 0
         ? bodyObj.batterySerials
-        : allSerials.filter(s => s && s.bundledWith === selectedBodySn && classifySerialSelectRole(s.itemName || '', s.itemId || '') === 'battery').map(b => b.serialNumber);
+        : allSerials.filter(s => s && String(s.bundledWith || '').trim().toUpperCase() === selectedBodyUpper && classifySerialSelectRole(s.itemName || '', s.itemId || '') === 'battery').map(b => b.serialNumber);
 
       if (batSns.length > 0) {
         const batSelects = container.querySelectorAll('select.serial-select-input[data-comp-role="battery"]');
         batSns.forEach((bSn, bIdx) => {
           const batSel = batSelects[bodyIdx * 2 + bIdx];
           if (batSel && (!onlyIfEmpty || !batSel.value)) {
-            if (!Array.from(batSel.options).some(o => o.value === bSn)) {
-              const bObj = allSerials.find(s => s && String(s.serialNumber).trim().toUpperCase() === String(bSn).trim().toUpperCase());
+            const bSnUpper = String(bSn || '').trim().toUpperCase();
+            if (!Array.from(batSel.options).some(o => String(o.value || '').trim().toUpperCase() === bSnUpper)) {
+              const bObj = allSerials.find(s => s && String(s.serialNumber).trim().toUpperCase() === bSnUpper);
               const bCost = bObj ? resolveSerialUnitCostFromLots(bObj) : 0;
               const opt = document.createElement('option');
               opt.value = bSn;
@@ -18169,7 +18215,7 @@ function openSerialAssignModal(itemIndex, modalOpts = {}) {
         });
       }
 
-      const chgSn = bodyObj.chargerSerial || (allSerials.find(s => s && s.bundledWith === selectedBodySn && classifySerialSelectRole(s.itemName || '', s.itemId || '') === 'charger') || {}).serialNumber;
+      const chgSn = bodyObj.chargerSerial || (allSerials.find(s => s && String(s.bundledWith || '').trim().toUpperCase() === selectedBodyUpper && classifySerialSelectRole(s.itemName || '', s.itemId || '') === 'charger') || {}).serialNumber;
       if (chgSn) {
         const chgSelects = container.querySelectorAll('select.serial-select-input[data-comp-role="charger"]');
         const chgSel = chgSelects[bodyIdx];
