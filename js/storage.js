@@ -1974,12 +1974,40 @@ export function recalculateDocCostTotals(doc) {
     }
 
     const hasSerialAssign = Array.isArray(it.assignedSerials) && it.assignedSerials.length > 0;
+    const isBundleLine = Boolean(it.bundleItemId) ||
+      classifyDpStockGroupKey(it, it.itemId || it.productId || '') === 'grp_dp5000_bundle' ||
+      invList.some(c => c && c.type === 'bundle' && (
+        (it.itemId && (c.id === it.itemId || c.itemId === it.itemId)) ||
+        (it.name && getMasterKey(c.name || '') === getMasterKey(it.name))
+      ));
     let lineCogs = 0;
 
     if (hasSerialAssign) {
       const serialSum = it.assignedSerials.reduce((s, a) => s + (Number(a && a.costPrice) || 0), 0);
       if (serialSum > 0) {
-        lineCogs = serialSum;
+        if (!isBundleLine) {
+          // 単品商品で数量より少ない個数しかシリアル引当できていない場合（在庫不足の先請求・後日入荷待ち等）：
+          // 不足数量分に在庫マスタ／最新ロットの標準原価（未設定時は引当シリアル平均単価）を暫定補填する
+          const missingQty = Math.max(0, qty - it.assignedSerials.length);
+          let fallbackCogs = 0;
+          if (missingQty > 0 && unitPrice > 0) {
+            let masterUnitCost = resolveInventoryMasterCostForLine(it, invList, lotsList);
+            if (!(masterUnitCost > 0) && it.assignedSerials.length > 0) {
+              masterUnitCost = Math.round(serialSum / it.assignedSerials.length);
+            }
+            fallbackCogs = masterUnitCost * missingQty;
+          }
+          if (fallbackCogs > 0) {
+            it.partialSerialFallbackCogs = fallbackCogs;
+          } else {
+            delete it.partialSerialFallbackCogs;
+          }
+          lineCogs = serialSum + fallbackCogs;
+        } else {
+          // BOMセット品でモーダル側から未選択スロット分の暫定原価（partialSerialFallbackCogs）が設定されている場合に加算
+          const fallbackCogs = Math.max(0, Number(it.partialSerialFallbackCogs) || 0);
+          lineCogs = serialSum + fallbackCogs;
+        }
       } else if (Number(it.assignedCogs) > 0) {
         lineCogs = Number(it.assignedCogs);
       } else if (Number(it.costPrice) > 0) {
@@ -1990,12 +2018,15 @@ export function recalculateDocCostTotals(doc) {
         it.costPrice = Math.round(lineCogs / qty);
       }
     } else if (Number(it.costPrice) > 0) {
+      delete it.partialSerialFallbackCogs;
       lineCogs = Number(it.costPrice) * qty;
       it.assignedCogs = lineCogs;
     } else if (Number(it.assignedCogs) > 0) {
+      delete it.partialSerialFallbackCogs;
       lineCogs = Number(it.assignedCogs);
       it.costPrice = Math.round(lineCogs / qty);
     } else if (unitPrice > 0) {
+      delete it.partialSerialFallbackCogs;
       const masterUnitCost = resolveInventoryMasterCostForLine(it, invList, lotsList);
       if (masterUnitCost > 0) {
         it.costPrice = masterUnitCost;
@@ -3061,96 +3092,96 @@ export async function syncAttendanceWithServer(force = false) {
   const runSync = async () => {
     try {
       const serverAttendance = await fetchServerAttendance();
-    const localAttendance = getAttendanceList();
+      const localAttendance = getAttendanceList();
 
-    if (serverAttendance && Array.isArray(serverAttendance)) {
-      const attMap = new Map();
+      if (serverAttendance && Array.isArray(serverAttendance)) {
+        const attMap = new Map();
 
-      // 1. サーバーデータを初期マップに登録
-      serverAttendance.forEach(item => {
-        if (!item) return;
-        const key = item.date || item.id;
-        if (key) {
-          attMap.set(key, { ...item });
-        }
-      });
+        // 1. サーバーデータを初期マップに登録
+        serverAttendance.forEach(item => {
+          if (!item) return;
+          const key = item.date || item.id;
+          if (key) {
+            attMap.set(key, { ...item });
+          }
+        });
 
-      let hasLocalChanges = false;
+        let hasLocalChanges = false;
 
-      // 2. ローカルデータとフィールド単位で安全マージ
-      localAttendance.forEach(loc => {
-        if (!loc) return;
-        const key = loc.date || loc.id;
-        if (!key) return;
+        // 2. ローカルデータとフィールド単位で安全マージ
+        localAttendance.forEach(loc => {
+          if (!loc) return;
+          const key = loc.date || loc.id;
+          if (!key) return;
 
-        if (!attMap.has(key)) {
-          // サーバーに未登録のローカル打刻（オフライン打刻等）
-          attMap.set(key, { ...loc });
-          hasLocalChanges = true;
-        } else {
-          const srv = attMap.get(key);
-          const srvTime = new Date(srv.updatedAt || 0).getTime();
-          const locTime = new Date(loc.updatedAt || 0).getTime();
-
-          // 出勤打刻のマージ（空上書き防止：どちらかにあれば必ず維持）
-          let mergedClockIn = srv.clockIn || '';
-          if (!mergedClockIn && loc.clockIn) {
-            mergedClockIn = loc.clockIn;
+          if (!attMap.has(key)) {
+            // サーバーに未登録のローカル打刻（オフライン打刻等）
+            attMap.set(key, { ...loc });
             hasLocalChanges = true;
-          } else if (loc.clockIn && srv.clockIn && locTime > srvTime) {
-            mergedClockIn = loc.clockIn;
+          } else {
+            const srv = attMap.get(key);
+            const srvTime = new Date(srv.updatedAt || 0).getTime();
+            const locTime = new Date(loc.updatedAt || 0).getTime();
+
+            // 出勤打刻のマージ（空上書き防止：どちらかにあれば必ず維持）
+            let mergedClockIn = srv.clockIn || '';
+            if (!mergedClockIn && loc.clockIn) {
+              mergedClockIn = loc.clockIn;
+              hasLocalChanges = true;
+            } else if (loc.clockIn && srv.clockIn && locTime > srvTime) {
+              mergedClockIn = loc.clockIn;
+            }
+
+            // 退勤打刻のマージ（空上書き防止：どちらかにあれば必ず維持）
+            let mergedClockOut = srv.clockOut || '';
+            if (!mergedClockOut && loc.clockOut) {
+              mergedClockOut = loc.clockOut;
+              hasLocalChanges = true; // 携帯等で打刻した退勤時刻をサーバーへ反映
+            } else if (loc.clockOut && srv.clockOut && locTime > srvTime) {
+              mergedClockOut = loc.clockOut;
+            }
+
+            // 備考のマージ
+            let mergedNote = srv.note || '';
+            if (!mergedNote && loc.note) {
+              mergedNote = loc.note;
+              hasLocalChanges = true;
+            } else if (loc.note && locTime > srvTime) {
+              mergedNote = loc.note;
+            }
+
+            const mergedUpdatedAt = (locTime > srvTime ? loc.updatedAt : srv.updatedAt) || new Date().toISOString();
+
+            attMap.set(key, {
+              id: srv.id || loc.id || ('att_' + (srv.date || loc.date)),
+              date: srv.date || loc.date,
+              clockIn: mergedClockIn,
+              clockOut: mergedClockOut,
+              note: mergedNote,
+              updatedAt: mergedUpdatedAt
+            });
           }
+        });
 
-          // 退勤打刻のマージ（空上書き防止：どちらかにあれば必ず維持）
-          let mergedClockOut = srv.clockOut || '';
-          if (!mergedClockOut && loc.clockOut) {
-            mergedClockOut = loc.clockOut;
-            hasLocalChanges = true; // 携帯等で打刻した退勤時刻をサーバーへ反映
-          } else if (loc.clockOut && srv.clockOut && locTime > srvTime) {
-            mergedClockOut = loc.clockOut;
-          }
+        const mergedList = Array.from(attMap.values());
+        mergedList.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
-          // 備考のマージ
-          let mergedNote = srv.note || '';
-          if (!mergedNote && loc.note) {
-            mergedNote = loc.note;
-            hasLocalChanges = true;
-          } else if (loc.note && locTime > srvTime) {
-            mergedNote = loc.note;
-          }
+        // ローカルストレージを最新マージデータで更新（サーバーからのPull時はpush-all逆流を起こさない）
+        localStorageSetItemOnly(KEYS.ATTENDANCE, JSON.stringify(mergedList));
 
-          const mergedUpdatedAt = (locTime > srvTime ? loc.updatedAt : srv.updatedAt) || new Date().toISOString();
-
-          attMap.set(key, {
-            id: srv.id || loc.id || ('att_' + (srv.date || loc.date)),
-            date: srv.date || loc.date,
-            clockIn: mergedClockIn,
-            clockOut: mergedClockOut,
-            note: mergedNote,
-            updatedAt: mergedUpdatedAt
-          });
+        // サーバー側に未反映の最新打刻があれば即座にサーバー保存
+        if (hasLocalChanges) {
+          console.log("【勤怠双方向同期】ローカルの最新打刻（未反映分）をサーバーへ送信・同期します");
+          await saveServerAttendance(mergedList);
         }
-      });
 
-      const mergedList = Array.from(attMap.values());
-      mergedList.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-
-      // ローカルストレージを最新マージデータで更新（サーバーからのPull時はpush-all逆流を起こさない）
-      localStorageSetItemOnly(KEYS.ATTENDANCE, JSON.stringify(mergedList));
-
-      // サーバー側に未反映の最新打刻があれば即座にサーバー保存
-      if (hasLocalChanges) {
-        console.log("【勤怠双方向同期】ローカルの最新打刻（未反映分）をサーバーへ送信・同期します");
-        await saveServerAttendance(mergedList);
+        console.log(`[勤怠双方向同期完了] 全 ${mergedList.length} 件の勤怠データをクラウド・端末間で完全同期しました`);
+        return mergedList;
       }
-
-      console.log(`[勤怠双方向同期完了] 全 ${mergedList.length} 件の勤怠データをクラウド・端末間で完全同期しました`);
-      return mergedList;
+    } catch (err) {
+      console.warn('syncAttendanceWithServer error:', err);
     }
-  } catch (err) {
-    console.warn('syncAttendanceWithServer error:', err);
-  }
-  return getAttendanceList();
+    return getAttendanceList();
   };
   _attendanceSyncInFlight = runSync().finally(() => {
     _attendanceSyncInFlight = null;
@@ -6071,8 +6102,8 @@ export function deduplicateInventoryList(rawList) {
           isLegacyCoreSerialId(inv.id || inv.itemId)
             ? true
             : (inv.hasSerial !== undefined
-                ? Boolean(inv.hasSerial)
-                : (normName.includes('DP-5000') || normName.includes('バッテリー') || normName.includes('DP-MS') || normName.includes('メカニカルスプレッダー') || normName.includes('スプレッダー')))
+              ? Boolean(inv.hasSerial)
+              : (normName.includes('DP-5000') || normName.includes('バッテリー') || normName.includes('DP-MS') || normName.includes('メカニカルスプレッダー') || normName.includes('スプレッダー')))
         ),
         bundleItems: Array.isArray(inv.bundleItems) ? inv.bundleItems.map(b => {
           if (b.inventoryId === 'inv_dp5000_bat' || (b.name && b.name.includes('PSE認証 リチウムイオンバッテリー'))) {
@@ -6240,8 +6271,8 @@ export function getInventoryList() {
         const resolvedHasSerial = isExcludedFromSerial
           ? false
           : (isCoreLegacy
-              ? true
-              : (prod.hasSerial !== undefined ? Boolean(prod.hasSerial) : (Boolean(existing.hasSerial) || keywordTracked)));
+            ? true
+            : (prod.hasSerial !== undefined ? Boolean(prod.hasSerial) : (Boolean(existing.hasSerial) || keywordTracked)));
         if (Boolean(existing.hasSerial) !== resolvedHasSerial) {
           existing.hasSerial = resolvedHasSerial;
           modified = true;
@@ -6256,8 +6287,8 @@ export function getInventoryList() {
         const isTracked = isExcludedFromSerial
           ? false
           : (isLegacyCoreSerialId(prod.id)
-              ? true
-              : (prod.hasSerial !== undefined ? Boolean(prod.hasSerial) : keywordTracked));
+            ? true
+            : (prod.hasSerial !== undefined ? Boolean(prod.hasSerial) : keywordTracked));
         list.push({
           id: `inv_${prod.id}`,
           itemId: prod.id,

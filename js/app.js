@@ -4107,51 +4107,15 @@ function issueAndSyncAccountingDocument(options = {}) {
         itemAssignedCogs += Number(as.costPrice) || 0;
       });
 
-      // ② BOMセット品の場合（原価集計のみ。急速充電器等の構成品個別在庫はセット品自体の出荷として扱うため個別在庫引落は行わない）
-      try {
-        const invList = getInventoryList();
-        const bundleItem = resolveBundleItemForDocItem(it, invList);
-        const bundleParts = (typeof getBundlePartsList === 'function') ? getBundlePartsList(bundleItem) : [];
-        if (bundleItem && bundleParts.length > 0) {
-          bundleParts.forEach(b => {
-            const comp = invList.find(c => c.id === b.componentId || (b.name && c.name === b.name));
-            if (comp && !comp.hasSerial) {
-              const usedQty = (Number(b.quantity) || 1) * (Number(it.quantity) || 1);
-              // 注意: 急速充電器などの構成品個別在庫は変動させない（完成品セット自体の在庫のみが連動）
-              itemAssignedCogs += (Number(comp.unitCost) || 0) * usedQty;
-            }
-          });
-        }
-      } catch (err) {
-        console.warn('BOM構成品原価集計エラー:', err);
-      }
-
-      if (it.assignedCogs) {
-        itemAssignedCogs = Math.max(itemAssignedCogs, Number(it.assignedCogs));
-      } else if (Number(it.costPrice) > 0) {
-        itemAssignedCogs = Math.max(itemAssignedCogs, Number(it.costPrice) * (Number(it.quantity) || 1));
-      }
-
-      // ③ シリアル非管理品目・未設定行の場合：在庫マスタの仕入単価（unitCost）を自動補完（DP-AC/DP-EG等の原価欠落防止）
-      if (itemAssignedCogs === 0 && (Number(it.unitPrice) || 0) > 0) {
-        const uCost = resolveInventoryMasterCostForLine(it);
-        if (uCost > 0) {
-          const q = Math.max(1, Number(it.quantity) || 1);
-          itemAssignedCogs = uCost * q;
-          it.costPrice = uCost;
-          it.assignedCogs = itemAssignedCogs;
-        }
-      } else if (itemAssignedCogs > 0) {
-        it.assignedCogs = itemAssignedCogs;
-        if (!Number(it.costPrice)) {
-          it.costPrice = Math.round(itemAssignedCogs / Math.max(1, Number(it.quantity) || 1));
-        }
-      }
-      docAssignedCogs += itemAssignedCogs;
     });
 
-    currentDoc.assignedCogs = docAssignedCogs;
-    currentDoc.costTotal = docAssignedCogs;
+    // 4.5. 全明細の原価を単一計算ロジック（引当済シリアル＋不足数量分の標準原価補填）で統一再集計
+    if (typeof recalculateDocCostTotals === 'function') {
+      docAssignedCogs = recalculateDocCostTotals(currentDoc);
+    } else {
+      currentDoc.assignedCogs = docAssignedCogs;
+      currentDoc.costTotal = docAssignedCogs;
+    }
     console.log('【確定発行・原価同期完了】', { docNumber: docNo, docAssignedCogs, lineCount: currentDoc.items.length });
   }
 
@@ -5745,6 +5709,7 @@ function renderItemInputCards() {
         const valTrimmed = val.trim();
         if (!valTrimmed) {
           item.assignedSerials = [];
+          delete item.partialSerialFallbackCogs;
           item._manualSerialCleared = true;
         } else {
           delete item._manualSerialCleared;
@@ -5755,10 +5720,12 @@ function renderItemInputCards() {
 
           const isIdentical = inputSns.length === currentAssignedSns.length && inputSns.every(sn => currentAssignedSns.includes(sn));
           if (!isIdentical) {
+            delete item.partialSerialFallbackCogs;
             item.assignedSerials = expandBundleSerialAssignment(inputSns, item);
-            item.assignedCogs = item.assignedSerials.reduce((acc, s) => acc + (Number(s.costPrice) || 0), 0);
-            if (item.assignedCogs > 0) item.costPrice = Math.round(item.assignedCogs / Math.max(1, Number(item.quantity) || 1));
           }
+        }
+        if (typeof recalculateDocCostTotals === 'function' && currentDoc) {
+          recalculateDocCostTotals(currentDoc);
         }
         updateSerialConflictAlertsInEditor();
         renderAll();
@@ -18268,6 +18235,46 @@ function closeSerialAssignModal() {
 
 window.closeSerialAssignModal = closeSerialAssignModal;
 
+function computeModalFallbackCogsForUnselectedSlots(container, item) {
+  if (!container || !item || (Number(item.unitPrice) || 0) <= 0) {
+    return { fallbackCogs: 0, missingCount: 0 };
+  }
+  const selects = Array.from(container.querySelectorAll('.serial-select-input'));
+  const selectedSelects = selects.filter(sel => Boolean(sel.value));
+  const unselectedSelects = selects.filter(sel => !sel.value);
+  if (selectedSelects.length === 0 || unselectedSelects.length === 0) {
+    return { fallbackCogs: 0, missingCount: 0 };
+  }
+
+  const invList = typeof getInventoryList === 'function' ? getInventoryList() : [];
+  const lineFallbackUnitCost = typeof resolveInventoryMasterCostForLine === 'function'
+    ? resolveInventoryMasterCostForLine(item, invList)
+    : 0;
+  let selectedAvgCost = 0;
+  const selectedCosts = selectedSelects.map(sel => {
+    const opt = sel.options[sel.selectedIndex];
+    return Number(opt ? opt.dataset.cost : 0) || 0;
+  }).filter(c => c > 0);
+  if (selectedCosts.length > 0) {
+    selectedAvgCost = Math.round(selectedCosts.reduce((a, b) => a + b, 0) / selectedCosts.length);
+  }
+
+  let fallbackCogs = 0;
+  unselectedSelects.forEach(sel => {
+    const compId = sel.dataset.compId || '';
+    const compName = sel.dataset.compName || '';
+    const comp = invList.find(c => c && (
+      (compId && (c.id === compId || c.itemId === compId)) ||
+      (compName && getMasterKey(c.name || '') === getMasterKey(compName))
+    ));
+    let unitCost = Number(comp ? comp.unitCost : 0) || 0;
+    if (!(unitCost > 0)) unitCost = lineFallbackUnitCost || selectedAvgCost || 0;
+    fallbackCogs += unitCost;
+  });
+
+  return { fallbackCogs, missingCount: unselectedSelects.length };
+}
+
 function updateSerialAssignPreview() {
   const container = DOM.serialAssignComponentsContainer;
   if (!container) return;
@@ -18326,9 +18333,10 @@ function updateSerialAssignPreview() {
     }
   }
 
-  // セット品非シリアル構成品の原価も加算
+  // セット品非シリアル構成品の原価および一部未引当スロットの標準原価（暫定補填）を加算
   const idx = Number(DOM.serialAssignItemIndex.value);
   const item = currentDoc.items[idx];
+  let partialFallback = { fallbackCogs: 0, missingCount: 0 };
   if (item) {
     const invList = getInventoryList();
     const bundleItem = resolveBundleItemForDocItem(item, invList);
@@ -18342,10 +18350,14 @@ function updateSerialAssignPreview() {
         }
       });
     }
+    partialFallback = computeModalFallbackCogsForUnselectedSlots(container, item);
+    totalCost += partialFallback.fallbackCogs;
   }
 
   if (DOM.serialAssignTotalCogs) {
-    DOM.serialAssignTotalCogs.textContent = `¥${totalCost.toLocaleString()}`;
+    DOM.serialAssignTotalCogs.textContent = partialFallback.fallbackCogs > 0
+      ? `¥${totalCost.toLocaleString()}（内: 未引当${partialFallback.missingCount}点 標準原価 ¥${partialFallback.fallbackCogs.toLocaleString()} を暫定加算）`
+      : `¥${totalCost.toLocaleString()}`;
   }
 
   // 印字プレビュー文字列の生成
@@ -18503,13 +18515,21 @@ function confirmSerialAssign() {
     delete item.bundleItemId;
   }
 
+  const partialFallback = computeModalFallbackCogsForUnselectedSlots(container, item);
+  if (assigned.length > 0 && partialFallback.fallbackCogs > 0) {
+    totalCost += partialFallback.fallbackCogs;
+    item.partialSerialFallbackCogs = partialFallback.fallbackCogs;
+  } else {
+    delete item.partialSerialFallbackCogs;
+  }
+
   const oldAssigned = Array.isArray(item.assignedSerials) ? item.assignedSerials : [];
   const oldSnList = oldAssigned.map(a => String(a.serialNumber || '').trim().toUpperCase()).filter(Boolean);
   const newSnList = assigned.map(a => String(a.serialNumber || '').trim().toUpperCase()).filter(Boolean);
 
   item.assignedSerials = assigned;
   item.assignedCogs = totalCost;
-  item.costPrice = totalCost; // 売上原価に反映
+  item.costPrice = Math.round(totalCost / Math.max(1, Number(item.quantity) || 1)); // 1点あたり売上原価に反映
 
   // 選択されたシリアル番号を明細の serialNumber にセット（本体S/N優先、複数ならカンマ連結、未選択時はクリア）
   if (assigned.length > 0) {
@@ -18600,7 +18620,9 @@ function confirmSerialAssign() {
   renderAll();
   showToast(
     assigned.length > 0
-      ? `明細 #${idx + 1} にシリアル ${assigned.length}点を引き当てました（実仕入原価: ¥${totalCost.toLocaleString()}）。`
+      ? (partialFallback.fallbackCogs > 0
+        ? `明細 #${idx + 1} にシリアル ${assigned.length}点を引き当てました（未引当${partialFallback.missingCount}点分の標準原価 ¥${partialFallback.fallbackCogs.toLocaleString()} を加算し、売上原価合計: ¥${totalCost.toLocaleString()}）。`
+        : `明細 #${idx + 1} にシリアル ${assigned.length}点を引き当てました（実仕入原価: ¥${totalCost.toLocaleString()}）。`)
       : `明細 #${idx + 1} のシリアル引当を解除しました。`,
     'success'
   );
