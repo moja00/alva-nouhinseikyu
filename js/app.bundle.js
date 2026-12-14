@@ -14470,7 +14470,10 @@ function getInventoryHistoryWithShipments(item, preloaded = null) {
   const histNameEnKey = getMasterKey(item.nameEn || matchedProdForHist?.nameEn || '');
   const groupKey = classifyDpStockGroupKey(item, item.id);
   const isBundle = groupKey === 'grp_dp5000_bundle';
-  const isBat = groupKey === 'grp_dp5000_bat' || groupKey === 'grp_dp5000_bat_sk' || groupKey === 'grp_dp5000_bat_cs';
+  const isBody = groupKey === 'grp_dp5000_body';
+  const isBatSK = groupKey === 'grp_dp5000_bat_sk';
+  const isBatCS = groupKey === 'grp_dp5000_bat_cs';
+  const isBat = groupKey === 'grp_dp5000_bat' || isBatSK || isBatCS;
   const isChg = groupKey === 'grp_dp5000_chg';
 
   // 1. 基本履歴（手動出庫・ロット入庫・調整）
