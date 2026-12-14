@@ -4285,6 +4285,81 @@ function extractDocItemSerials(it) {
   return sns;
 }
 
+const HISTORY_NON_SERIAL_SKU_SET = new Set([
+  'DP-5000', 'DP-5000-MB', 'DP-MS', 'DP-AC', 'DP-EG', 'DP-BT-CS', 'DP-BT-SK', 'DP-CH-SK', 'PP-10', 'HIC-025'
+]);
+
+/**
+ * 商品備考欄（note / remarks）からシリアル番号候補を抽出する（履歴表示・検索用）
+ * 金額・日付・型番・一般日本語メモを誤抽出しないようパターンを限定する
+ */
+function extractSerialsFromItemNote(noteText) {
+  if (!noteText || typeof noteText !== 'string') return [];
+  const norm = noteText.normalize('NFKC').trim();
+  if (!norm) return [];
+
+  const found = [];
+  const pushSn = (val) => {
+    const clean = String(val || '').replace(/\s+/g, '').trim().toUpperCase();
+    if (!clean || HISTORY_NON_SERIAL_SKU_SET.has(clean)) return;
+    if (!found.includes(clean)) found.push(clean);
+  };
+
+  // 金額表記と YYYY-MM-DD 日付を先に除外してから走査する
+  const sanitized = norm
+    .replace(/[¥￥]\s*[\d,]+/g, ' ')
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+
+  // 1. N系（本体・スプレッダー等: N11664, N 8472）
+  const nMatches = sanitized.match(/\bN\s*\d{4,10}\b/gi) || [];
+  nMatches.forEach(m => pushSn(m));
+
+  // 2. P + 7〜12桁数字（充電器シリアル: P442019005, P2420600341）
+  const pMatches = sanitized.match(/\bP\d{7,12}\b/gi) || [];
+  pMatches.forEach(m => pushSn(m));
+
+  // 3. ハイフン連結英数字（BAT-2601-001, SN-1234 等。商品型番は除外）
+  const hyphMatches = sanitized.match(/\b[A-Z]{2,6}(?:-[A-Z0-9]{1,8})+\b/gi) || [];
+  hyphMatches.forEach(m => pushSn(m));
+
+  // 4. 充電器日付連番型（例: 20250115-01）
+  const lotSnMatches = sanitized.match(/\b20\d{6}-\d{2,4}\b/g) || [];
+  lotSnMatches.forEach(m => pushSn(m));
+
+  // 5. 8〜13桁の連続数字（バッテリーシリアル等: 00310770082）。ハイフン連結(20250115-01等)の一部を二重抽出しない
+  const numRe = /(?:^|[^A-Z0-9,-])(\d{8,13})(?=$|[^A-Z0-9,-])/gi;
+  let numMatch;
+  while ((numMatch = numRe.exec(sanitized)) !== null) {
+    pushSn(numMatch[1]);
+  }
+
+  // 6. 備考欄全体が英数字ハイフン単体（4〜24文字、数字を含み、単純な4〜5桁数字のみでないもの）
+  if (found.length === 0 && /^[A-Z0-9][A-Z0-9\-_]{3,23}$/i.test(norm) && /\d/.test(norm) && !/^\d{4}-\d{2}-\d{2}$/.test(norm) && !/^\d{1,5}$/.test(norm)) {
+    pushSn(norm);
+  }
+
+  return found;
+}
+
+/**
+ * 書類履歴の明細項目1行から表示・検索用のシリアル一覧を抽出（明細シリアル欄 + 商品備考欄）
+ */
+function extractHistoryDisplaySerials(it) {
+  if (!it) return { primarySerials: [], noteSerials: [], allSerials: [] };
+  const normalizedItem = (it.serialNumber && typeof it.serialNumber === 'string')
+    ? { ...it, serialNumber: it.serialNumber.normalize('NFKC').replace(/\bN\s+(\d{4,10})\b/gi, 'N$1') }
+    : it;
+  const primarySerials = typeof extractDocItemSerials === 'function' ? extractDocItemSerials(normalizedItem) : [];
+  const noteText = `${it.note || ''} ${it.remarks || ''}`.trim();
+  const noteRawSerials = extractSerialsFromItemNote(noteText);
+  const noteSerials = noteRawSerials.filter(sn => !primarySerials.includes(sn));
+  return {
+    primarySerials,
+    noteSerials,
+    allSerials: [...primarySerials, ...noteSerials]
+  };
+}
+
 /**
  * 伝票がシリアル出荷・競合判定の対象となる有効な確定伝票かを判定する
  */
@@ -8515,14 +8590,17 @@ function filterAndRenderHistoryList() {
       }
     }
 
-    // 4. 商品（単品または「何と何が同時に買われたか」の複数商品AND検索）
+    // 4. 商品（単品または「何と何が同時に買われたか」の複数商品AND検索・シリアル検索対応）
     if (productKeywords.length > 0) {
-      const docItems = Array.isArray(item.items) ? item.items : [];
+      const docItems = (Array.isArray(item.items) && item.items.length > 0)
+        ? item.items
+        : (Array.isArray(item.fullDoc?.items) ? item.fullDoc.items : []);
       if (docItems.length === 0) return false;
 
-      // 伝票内の全明細商品のテキスト群
+      // 伝票内の全明細商品のテキスト群（明細シリアル・備考欄シリアル含む）
       const itemTexts = docItems.map(it => {
-        return `${it.name || ''} ${it.description || ''} ${it.note || ''}`.toLowerCase();
+        const { allSerials } = extractHistoryDisplaySerials(it);
+        return `${it.name || ''} ${it.description || ''} ${it.note || ''} ${allSerials.join(' ')}`.toLowerCase();
       });
 
       // 入力されたすべての商品キーワードが、伝票内のいずれかの明細に含まれているか（AND検索）
@@ -8583,19 +8661,31 @@ function filterAndRenderHistoryList() {
       ? `<button type="button" class="btn btn-outline-danger btn-sm btn-cancel-issue" style="color: #ef4444; border-color: #fca5a5; font-size: 0.75rem; padding: 4px 9px;" title="確定発行を取り消し、財務会計から除外して下書きに戻します">確定取消</button>`
       : '';
 
-    // 伝票に含まれる明細商品チップの生成（マッチしたキーワードはハイライト）
+    // 伝票に含まれる明細商品チップの生成（マッチしたキーワードはハイライト、シリアル・備考シリアルも横に併記）
     let itemsChipsHtml = '';
-    const docItems = Array.isArray(item.items) ? item.items : [];
+    const docItems = (Array.isArray(item.items) && item.items.length > 0)
+      ? item.items
+      : (Array.isArray(item.fullDoc?.items) ? item.fullDoc.items : []);
     if (docItems.length > 0) {
       const chips = docItems.map(it => {
         const itName = it.name || '名称未設定';
-        const itText = `${itName} ${it.description || ''}`.toLowerCase();
+        const { primarySerials, noteSerials, allSerials } = extractHistoryDisplaySerials(it);
+        const itText = `${itName} ${it.description || ''} ${it.note || ''} ${allSerials.join(' ')}`.toLowerCase();
         // 検索キーワードにマッチするか判定
         const isMatched = productKeywords.some(kw => itText.includes(kw));
         const qtyStr = it.quantity ? ` ×${it.quantity}` : '';
+        let serialTag = '';
+        if (allSerials.length > 0) {
+          const visibleList = allSerials.length <= 2 ? allSerials : [allSerials[0]];
+          const extraCnt = allSerials.length > 2 ? allSerials.length - 1 : 0;
+          const snDisp = visibleList.join(', ') + (extraCnt > 0 ? ` +他${extraCnt}` : '');
+          const hasNoteSource = noteSerials.length > 0 && primarySerials.length === 0;
+          const titleText = `シリアル番号${hasNoteSource ? '（商品備考欄）' : ''}: ${allSerials.join(', ')}`;
+          serialTag = `<span class="history-item-serial-tag" style="color: #6d28d9; font-weight: 700; font-size: 0.7rem; margin-left: 4px; background: #f5f3ff; border: 1px solid #ddd6fe; padding: 0px 5px; border-radius: 3px; font-family: monospace;" title="${escapeHtml(titleText)}">🔢 ${escapeHtml(snDisp)}</span>`;
+        }
         const itUser = (it.endUserName || '').trim();
         const userTag = itUser ? `<span style="color: #0369a1; font-weight: 600; font-size: 0.72rem; margin-left: 4px; background: #e0f2fe; padding: 1px 5px; border-radius: 3px;" title="商品エンドユーザー">👤 ${escapeHtml(itUser)}</span>` : '';
-        return `<span class="history-item-chip ${isMatched ? 'is-match' : ''}">📦 ${escapeHtml(itName)}${qtyStr}${userTag}</span>`;
+        return `<span class="history-item-chip ${isMatched ? 'is-match' : ''}">📦 ${escapeHtml(itName)}${qtyStr}${serialTag}${userTag}</span>`;
       });
       itemsChipsHtml = `
         <div style="display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #f1f5f9;">
