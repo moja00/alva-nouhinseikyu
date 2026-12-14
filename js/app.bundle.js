@@ -6161,6 +6161,16 @@ function recalculateDocCostTotals(doc) {
  * @param {{ syncToServer?: boolean }} [options]
  * @returns {{ updatedCount: number, updatedDocs: Array<{ id: string, docNumber: string, prevCostTotal: number, newCostTotal: number }> }}
  */
+function isActiveConfirmedInvoiceDoc(doc) {
+  if (!doc) return false;
+  if (doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return false;
+  if (doc.status === 'superseded' || doc.isSuperseded === true) return false;
+  if (doc.fullDoc && (doc.fullDoc.isCancelled === true || doc.fullDoc.isCancelled === 'true' || doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded === true)) return false;
+  if (doc.isIssued === false || (doc.fullDoc && doc.fullDoc.isIssued === false)) return false;
+  if (doc.isIssued === true || (doc.fullDoc && doc.fullDoc.isIssued === true)) return true;
+  if (doc.status === 'draft' || (doc.fullDoc && doc.fullDoc.status === 'draft')) return false;
+  return doc.status === 'issued' || !doc.status;
+}
 function recalculateMissingDocCostsFromInventory(options = {}) {
   try {
     const raw = localStorage.getItem(KEYS.HISTORY);
@@ -6172,11 +6182,7 @@ function recalculateMissingDocCostsFromInventory(options = {}) {
     const updatedDocs = [];
 
     list.forEach((summary, idx) => {
-      if (!summary) return;
-      if (summary.isCancelled === true || summary.isCancelled === 'true' || summary.docType === 'estimate') return;
-      if (summary.isIssued === false || summary.status === 'draft') return;
-      if (summary.isSuperseded === true || summary.status === 'superseded') return;
-      if (summary.fullDoc && (summary.fullDoc.isSuperseded === true || summary.fullDoc.status === 'superseded')) return;
+      if (!isActiveConfirmedInvoiceDoc(summary)) return;
 
       const baseDoc = summary.fullDoc ? JSON.parse(JSON.stringify(summary.fullDoc)) : JSON.parse(JSON.stringify(summary));
       const baseItems = (Array.isArray(baseDoc.items) && baseDoc.items.length > 0)
@@ -6260,12 +6266,20 @@ function saveDocToHistory(doc) {
     const nowIso = new Date().toISOString();
     doc.updatedAt = nowIso;
 
+    const resolvedStatus = doc.isCancelled
+      ? 'cancelled'
+      : (doc.isSuperseded
+        ? 'superseded'
+        : (doc.isIssued === true
+          ? ((doc.status && doc.status !== 'draft') ? doc.status : 'issued')
+          : (doc.status || 'draft')));
+
     // 伝票履歴側の fullDoc に自社プロファイルと同一の印鑑画像(約130KB)が重複保存されるのを防止（表示時に自社設定から自動補完）
     const profileForSlim = loadIssuerProfile();
     const profStamp = profileForSlim && profileForSlim.stampDataUrl ? String(profileForSlim.stampDataUrl).trim() : '';
-    let docForHistory = doc;
+    let docForHistory = { ...doc, status: resolvedStatus };
     if (profStamp && doc && doc.issuer && String(doc.issuer.stampDataUrl || '').trim() === profStamp) {
-      docForHistory = { ...doc, issuer: { ...doc.issuer, stampDataUrl: '' } };
+      docForHistory = { ...docForHistory, issuer: { ...doc.issuer, stampDataUrl: '' } };
     }
 
     const summaryItem = {
@@ -6291,7 +6305,7 @@ function saveDocToHistory(doc) {
       isIssued: !!doc.isIssued,
       isCancelled: !!doc.isCancelled,
       issuedAt: doc.issuedAt || (doc.isIssued ? nowIso : null),
-      status: doc.status || 'draft',
+      status: resolvedStatus,
       isSuperseded: !!doc.isSuperseded,
       supersededBy: doc.supersededBy || '',
       supersededAt: doc.supersededAt || '',
@@ -12381,9 +12395,7 @@ function syncInventoryStockFromIssuedDocs(syncToServer = true) {
 
     docs.forEach(doc => {
       // 見積書、取消済伝票、未確定の下書き、および訂正前の元伝票(superseded)は二重引当防止のため出荷集計から完全除外
-      if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
-      if (doc.isIssued === false || doc.status === 'draft') return;
-      if (doc.status === 'superseded' || doc.isSuperseded === true || (doc.fullDoc && (doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded))) return;
+      if (!isActiveConfirmedInvoiceDoc(doc)) return;
 
       // 確定済伝票明細（doc.items または doc.fullDoc.items を網羅的に取得）
       const docItems = (Array.isArray(doc.items) && doc.items.length > 0)
@@ -13303,9 +13315,7 @@ function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
     let validDocCount = 0;
 
     docs.forEach(doc => {
-      if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
-      if (doc.isIssued === false || doc.status === 'draft') return;
-      if (doc.status === 'superseded' || doc.isSuperseded === true) return;
+      if (!isActiveConfirmedInvoiceDoc(doc)) return;
       validDocCount++;
 
       const docNo = String(doc.docNumber || doc.id || '').trim();
@@ -13532,9 +13542,7 @@ function syncInventorySerialsFromIssuedDocs(syncToServer = true) {
     const validDocNumbers = new Set();
     const validDocIds = new Set();
     docs.forEach(doc => {
-      if (!doc || doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return;
-      if (doc.isIssued === false || doc.status === 'draft') return;
-      if (doc.status === 'superseded' || doc.isSuperseded === true) return;
+      if (!isActiveConfirmedInvoiceDoc(doc)) return;
       if (doc.docNumber) validDocNumbers.add(String(doc.docNumber).trim());
       if (doc.id) validDocIds.add(String(doc.id).trim());
     });
@@ -14987,6 +14995,7 @@ if (typeof window !== 'undefined') {
   window.isOptionOrSubPartItem = isOptionOrSubPartItem;
   window.isSerialExcludedItem = isSerialExcludedItem;
   window.isLegacyCoreSerialId = isLegacyCoreSerialId;
+  window.isActiveConfirmedInvoiceDoc = isActiveConfirmedInvoiceDoc;
   window.classifyDpStockGroupKey = classifyDpStockGroupKey;
   window.sortInventoryListByDocUsage = sortInventoryListByDocUsage;
   window.sortInventoryLotsNewestFirst = sortInventoryLotsNewestFirst;
@@ -20861,12 +20870,7 @@ function extractHistoryDisplaySerials(it) {
  * 伝票がシリアル出荷・競合判定の対象となる有効な確定伝票かを判定する
  */
 function isActiveIssuedDocForSerial(doc) {
-  if (!doc) return false;
-  if (doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return false;
-  if (doc.isIssued === false || doc.status === 'draft') return false;
-  if (doc.status === 'superseded' || doc.isSuperseded === true) return false;
-  if (doc.fullDoc && (doc.fullDoc.isCancelled === true || doc.fullDoc.isCancelled === 'true' || doc.fullDoc.isIssued === false || doc.fullDoc.status === 'draft' || doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded === true)) return false;
-  return true;
+  return typeof isActiveConfirmedInvoiceDoc === 'function' ? isActiveConfirmedInvoiceDoc(doc) : false;
 }
 
 /**

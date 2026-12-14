@@ -120,7 +120,8 @@ import {
   sortInventoryLotsNewestFirst,
   isOptionOrSubPartItem,
   isSerialExcludedItem,
-  isLegacyCoreSerialId
+  isLegacyCoreSerialId,
+  isActiveConfirmedInvoiceDoc
 } from './storage.js';
 
 import {
@@ -4346,12 +4347,7 @@ function extractHistoryDisplaySerials(it) {
  * 伝票がシリアル出荷・競合判定の対象となる有効な確定伝票かを判定する
  */
 function isActiveIssuedDocForSerial(doc) {
-  if (!doc) return false;
-  if (doc.isCancelled === true || doc.isCancelled === 'true' || doc.docType === 'estimate') return false;
-  if (doc.isIssued === false || doc.status === 'draft') return false;
-  if (doc.status === 'superseded' || doc.isSuperseded === true) return false;
-  if (doc.fullDoc && (doc.fullDoc.isCancelled === true || doc.fullDoc.isCancelled === 'true' || doc.fullDoc.isIssued === false || doc.fullDoc.status === 'draft' || doc.fullDoc.status === 'superseded' || doc.fullDoc.isSuperseded === true)) return false;
-  return true;
+  return typeof isActiveConfirmedInvoiceDoc === 'function' ? isActiveConfirmedInvoiceDoc(doc) : false;
 }
 
 /**
