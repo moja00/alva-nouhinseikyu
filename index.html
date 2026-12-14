@@ -129,11 +129,6 @@
         <span class="app-switch-icon">💴</span>
         <span class="app-switch-label">給与計算</span>
       </button>
-      <button type="button" class="app-switch-btn" data-app="drive"
-        onclick="window.switchAppView && window.switchAppView('drive')" title="共有ドライブ（Mac⇄Windows PDF・フォルダ共有）">
-        <span class="app-switch-icon">☁️</span>
-        <span class="app-switch-label">共有ドライブ</span>
-      </button>
     </nav>
 
     <div class="header-actions">
@@ -362,7 +357,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.14-shared-drive</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.14-shared-drive-menu</span>
         </div>
       </div>
 
@@ -6020,7 +6015,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-shared-drive</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-shared-drive-menu</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -6263,7 +6258,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">共有ドライブ（フォルダ・PDF共有）</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-shared-drive</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-shared-drive-menu</span>
           </div>
           <span class="view-screen-subtitle">Mac ⇄ Windows 間でPDF入りフォルダを丸ごと共有・ブラウザ内プレビュー・文字化け防止ZIP一括ダウンロード</span>
         </div>
@@ -7785,121 +7780,6 @@
                 <span style="color: var(--danger);">*</span></label>
               <select id="batchSettleCreditAccount" class="form-select"
                 onchange="window.updateBatchSettlementEmployeePreview && window.updateBatchSettlementEmployeePreview()"
-                style="font-size: 0.875rem; font-weight: 700; padding: 6px 10px; border-radius: 6px; border: 1.5px solid #cbd5e1; background: #fff; width: 100%;">
-                <option value="102" selected>102 普通預金（銀行振込）</option>
-                <option value="101">101 現金（手渡し精算）</option>
-              </select>
-            </div>
-            <div>
-              <label class="form-label" style="font-size: 0.8rem; font-weight: 700; color: #334155;">📋 消込対象科目
-                (借方科目)</label>
-              <select id="batchSettleDebitAccount" class="form-select"
-                onchange="window.updateBatchSettlementEmployeePreview && window.updateBatchSettlementEmployeePreview()"
-                style="font-size: 0.875rem; font-weight: 700; padding: 6px 10px; border-radius: 6px; border: 1.5px solid #cbd5e1; background: #fff; width: 100%;">
-                <option value="212" selected>212 未払金（社員立替）</option>
-                <option value="114">114 立替金</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- 精算金額サマリーカード -->
-          <div
-            style="background: #f0fdf4; border: 1.5px solid #bbf7d0; border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <div style="font-size: 0.775rem; font-weight: 700; color: #166534;">一括精算・出金合計金額</div>
-              <div id="batchSettleItemsCountText" style="font-size: 0.75rem; color: #15803d; margin-top: 2px;">未精算 0件
-              </div>
-            </div>
-            <div id="batchSettleTotalAmountText"
-              style="font-size: 1.5rem; font-weight: 900; color: #15803d; font-family: monospace;">
-              ¥0
-            </div>
-          </div>
-
-          <!-- 自動生成される仕訳プレビュー -->
-          <div
-            style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 16px;">
-            <div style="font-size: 0.75rem; font-weight: 700; color: #475569; margin-bottom: 6px;">
-              📝 確定時に自動生成される財務会計仕訳（振替伝票）:
-            </div>
-            <div id="batchSettleJournalPreview"
-              style="font-family: monospace; font-size: 0.8rem; color: #1e293b; line-height: 1.5; background: #fff; padding: 8px 12px; border-radius: 4px; border: 1px solid #cbd5e1;">
-              【借方】212 未払金 (社員名) ¥0 / 【貸方】102 普通預金 ¥0
-            </div>
-          </div>
-
-          <!-- 対象明細一覧プレビュー -->
-          <div>
-            <div
-              style="font-size: 0.8rem; font-weight: 700; color: #334155; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-              <span>📋 対象となる未精算経費明細</span>
-              <span id="batchSettleTableItemCount" style="font-size: 0.75rem; color: #64748b;">0件</span>
-            </div>
-            <div
-              style="border: 1px solid #e2e8f0; border-radius: 6px; max-height: 180px; overflow-y: auto; background: #fff;">
-              <table class="acc-table" style="width: 100%; border-collapse: collapse; font-size: 0.775rem;">
-                <thead style="position: sticky; top: 0; background: #f1f5f9; z-index: 1;">
-                  <tr style="border-bottom: 1px solid #cbd5e1; text-align: left; color: #475569;">
-                    <th style="padding: 6px 8px; width: 85px;">日付</th>
-                    <th style="padding: 6px 8px;">支払先・店名</th>
-                    <th style="padding: 6px 8px; width: 90px;">科目</th>
-                    <th style="padding: 6px 8px; text-align: right; width: 95px;">金額(税込)</th>
-                  </tr>
-                </thead>
-                <tbody id="batchSettleExpenseItemsTableBody">
-                  <!-- JSでレンダリング -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-        </form>
-      </div>
-
-      <!-- フッター -->
-      <div
-        style="padding: 12px 20px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
-        <button type="button" class="btn btn-secondary btn-sm"
-          onclick="window.closeEmployeeExpenseBatchSettlementModal && window.closeEmployeeExpenseBatchSettlementModal()">
-          キャンセル
-        </button>
-        <button type="button" class="btn btn-success btn-sm" id="btnConfirmBatchSettlement"
-          onclick="window.executeEmployeeExpenseBatchSettlement && window.executeEmployeeExpenseBatchSettlement()"
-          style="padding: 7px 18px; font-weight: 700; font-size: 0.85rem; background: #059669; border-color: #059669; color: #fff;">
-          確定して一括精算＆仕訳を発行
-        </button>
-      </div>
-
-    </div>
-  </div>
-
-  <!-- レシート画像 全体拡大確認モーダル（電子帳簿保存法スキャナ保存対応） -->
-  <div id="receiptZoomModal"
-    style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 99999; background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); align-items: center; justify-content: center; padding: 16px; box-sizing: border-box;">
-    <div
-      style="position: relative; max-width: 92vw; max-height: 94vh; display: flex; flex-direction: column; background: #1e293b; border-radius: 12px; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.6); border: 1px solid #334155;">
-      <div
-        style="display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; background: #0f172a; border-bottom: 1px solid #334155;">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <span
-            style="font-size: 0.9rem; font-weight: 700; color: #f8fafc; display: flex; align-items: center; gap: 6px;">
-            📸 領収書・レシート原本写真
-          </span>
-          <span
-            style="font-size: 11px; background: #065f46; color: #34d399; padding: 2px 8px; border-radius: 4px; font-weight: 600;">
-            ✓ 電子帳簿保存法 スキャナ保存対応
-          </span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <a id="btnDownloadReceiptZoom" href="#" download="receipt.jpg" class="btn btn-outline btn-xs"
-            style="background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(255,255,255,0.3); display: inline-flex; align-items: center; gap: 4px; text-decoration: none;">
-            📥 画像を保存
-          </a>
-          <button type="button" id="btnCloseReceiptZoom"
-            style="background: rgba(255,255,255,0.15); border: none; color: #f8fafc; font-size: 16px; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center;"
-            title="閉じる">✕</button>
-        </div>
-      </div>
       <div id="receiptZoomMetaBanner"
         style="background: #1e293b; padding: 8px 18px; font-size: 12px; color: #cbd5e1; border-bottom: 1px solid #334155; display: flex; flex-wrap: wrap; gap: 16px;">
         <span id="receiptZoomMetaDate">📅 取引日: -</span>
@@ -8886,7 +8766,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261214_shared_drive"></script>
+  <script src="js/app.bundle.js?v=20261214_shared_drive_menu"></script>
 </body>
 
 </html>
