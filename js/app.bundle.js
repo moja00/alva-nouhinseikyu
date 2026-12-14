@@ -33718,6 +33718,9 @@ function submitInventoryLotStockIn() {
 
   // 1. ロットデータの構築 & 保存（編集時は既存ID、新規時は完全新規ユニークIDを発行）
   const lotId = currentEditingLotId || `lot_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+  const existingEditingLot = currentEditingLotId
+    ? (typeof getInventoryLotList === 'function' ? getInventoryLotList() : []).find(l => l && l.id === currentEditingLotId)
+    : null;
   const syncAccounting = DOM.lotCheckSyncAccounting ? DOM.lotCheckSyncAccounting.checked : true;
   const payerTypeRadio = document.querySelector('input[name="lotPayerType"]:checked');
   const payerType = payerTypeRadio ? payerTypeRadio.value : 'company';
@@ -33797,7 +33800,8 @@ function submitInventoryLotStockIn() {
     receiptImage: (currentLotReceiptDataUrl && currentLotReceiptDataUrl.startsWith('data:')) ? '' : (currentLotReceiptDataUrl || ''),
     receiptMimeType: isPdfReceiptSource(currentLotReceiptDataUrl, '', currentLotReceiptFileName) ? 'application/pdf' : (currentLotReceiptDataUrl ? 'image/jpeg' : ''),
     receiptFileName: currentLotReceiptFileName || '',
-    arrivalDate
+    arrivalDate,
+    ...(existingEditingLot && existingEditingLot.nonTaxRefundable ? { nonTaxRefundable: true } : {})
   };
 
   saveInventoryLot(lotData);
@@ -34029,8 +34033,8 @@ function submitInventoryLotStockIn() {
         accountName: gDef ? gDef.name : '商品・棚卸資産',
         subAccount: '本体代金',
         amount: goodsTotal,
-        taxType: procurementType === 'import' ? 'out_of_scope' : 'taxable_10',
-        invoiceType: 'qualified'
+        taxType: (procurementType === 'import' || lotData.nonTaxRefundable) ? 'out_of_scope' : 'taxable_10',
+        invoiceType: lotData.nonTaxRefundable ? 'none' : 'qualified'
       });
     }
 
@@ -34128,14 +34132,25 @@ function submitInventoryLotStockIn() {
         });
       }
       if (taxTotal > 0) {
-        debitLines.push({
-          accountCode: '116',
-          accountName: '仮払消費税',
-          subAccount: '国内仕入',
-          amount: taxTotal,
-          taxType: 'out_of_scope',
-          invoiceType: 'qualified'
-        });
+        if (lotData.nonTaxRefundable) {
+          debitLines.push({
+            accountCode: '615',
+            accountName: '租税公課',
+            subAccount: '控除対象外消費税（還付対象外）',
+            amount: taxTotal,
+            taxType: 'out_of_scope',
+            invoiceType: 'none'
+          });
+        } else {
+          debitLines.push({
+            accountCode: '116',
+            accountName: '仮払消費税',
+            subAccount: '国内仕入',
+            amount: taxTotal,
+            taxType: 'out_of_scope',
+            invoiceType: 'qualified'
+          });
+        }
       }
     }
 
