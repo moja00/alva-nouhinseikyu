@@ -10907,6 +10907,7 @@ if (typeof window !== 'undefined') {
   window.sortInventoryListByDocUsage = sortInventoryListByDocUsage;
   window.sortInventoryLotsNewestFirst = sortInventoryLotsNewestFirst;
   window.getLastPullAllOnlineAt = getLastPullAllOnlineAt;
+  window.getFirebaseAuthToken = getFirebaseAuthToken;
   window.buildFullBackupData = buildFullBackupData;
   window.exportDataAsJSON = exportDataAsJSON;
   window.parseBackupPreview = parseBackupPreview;

@@ -129,6 +129,11 @@
         <span class="app-switch-icon">💴</span>
         <span class="app-switch-label">給与計算</span>
       </button>
+      <button type="button" class="app-switch-btn" data-app="drive"
+        onclick="window.switchAppView && window.switchAppView('drive')" title="共有ドライブ（Mac⇄Windows PDF・フォルダ共有）">
+        <span class="app-switch-icon">☁️</span>
+        <span class="app-switch-label">共有ドライブ</span>
+      </button>
     </nav>
 
     <div class="header-actions">
@@ -294,7 +299,23 @@
           </div>
         </div>
 
-        <!-- 9. 経理・操作マニュアル（初心者対応講義スタイル） -->
+        <!-- 9. 共有ファイル・ドライブ（Mac⇄Windows PDF・フォルダ共有） -->
+        <div class="portal-card card-drive" onclick="window.switchAppView && window.switchAppView('drive')"
+          title="共有ドライブ専用画面を開く" style="border-top-color: #0284c7; cursor: pointer;">
+          <div class="portal-card-header">
+            <div class="portal-card-icon icon-drive" style="background: #e0f2fe; color: #0284c7;">☁️</div>
+            <span class="portal-card-tag tag-drive"
+              style="background: #e0f2fe; color: #0284c7; font-weight: 700;">PDF・フォルダ共有</span>
+          </div>
+          <h3 class="portal-card-title">共有ドライブ</h3>
+          <p class="portal-card-desc">MacからPDF入りフォルダをそのままドロップ＆アップロード。Windowsや他端末からプレビュー・個別DL・文字化け防止ZIP一括ダウンロード。</p>
+          <div class="portal-card-footer">
+            <span class="portal-card-action" style="color: #0284c7; font-weight: 700;">専用画面を開く <span
+                class="arrow">→</span></span>
+          </div>
+        </div>
+
+        <!-- 10. 経理・操作マニュアル（初心者対応講義スタイル） -->
         <div class="portal-card card-manual" onclick="window.open('manual.html', '_blank')"
           title="経理初心者向け完全講義マニュアル（別タブ）を開く" style="border-top-color: #059669; cursor: pointer;">
           <div class="portal-card-header">
@@ -341,7 +362,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.14-option-nonserial-fix2</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.14-shared-drive</span>
         </div>
       </div>
 
@@ -5999,7 +6020,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-option-nonserial-fix2</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-shared-drive</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -6233,7 +6254,89 @@
     </div>
   </section>
 
-  <!-- 5. 給与計算・支給明細書専用画面 -->
+  <!-- 5. 共有ドライブ（Mac⇄Windows PDF・フォルダ共有）専用画面 -->
+  <section class="app-view-screen" id="driveViewScreen">
+    <div class="view-screen-header">
+      <div class="view-screen-header-left">
+        <div class="view-screen-icon-badge" style="background: #e0f2fe; color: #0284c7;">☁️</div>
+        <div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h2 class="view-screen-title" style="margin: 0;">共有ドライブ（フォルダ・PDF共有）</h2>
+            <span
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-shared-drive</span>
+          </div>
+          <span class="view-screen-subtitle">Mac ⇄ Windows 間でPDF入りフォルダを丸ごと共有・ブラウザ内プレビュー・文字化け防止ZIP一括ダウンロード</span>
+        </div>
+      </div>
+      <div class="view-screen-header-actions" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btnDriveNewFolder"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700;">
+          📂 新規フォルダ
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnDrivePickFolder"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700; border-color: #38bdf8; color: #0369a1; background: #f0f9ff;">
+          📁 フォルダごと追加
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="btnDrivePickFiles"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700;">
+          📄 ファイルを選択
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnDriveDownloadFolderZip"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700; border-color: #10b981; color: #047857; background: #ecfdf5;">
+          📦 このフォルダをZIP一括DL
+        </button>
+        <input type="file" id="driveFolderInput" webkitdirectory directory multiple style="display: none;">
+        <input type="file" id="driveFilesInput" multiple style="display: none;">
+      </div>
+    </div>
+
+    <div class="view-screen-content" style="flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 14px;">
+      <!-- パンくず ＆ 検索バー ＆ 統計 -->
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 16px;">
+        <div id="driveBreadcrumbs" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 0.9rem; font-weight: 700; color: #1e293b;">
+          <!-- JSで動的描画 -->
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span id="driveStatsSummary" style="font-size: 0.78rem; color: #64748b; font-weight: 600;">読込中...</span>
+          <input type="search" id="driveSearchInput" class="form-input" placeholder="全フォルダからファイル名検索..."
+            style="width: 240px; font-size: 0.85rem; padding: 6px 12px; height: auto;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnDriveRefresh" title="最新状態に更新">🔄 更新</button>
+        </div>
+      </div>
+
+      <!-- ドラッグ＆ドロップ エリア -->
+      <div id="driveDropZone"
+        style="border: 2px dashed #93c5fd; background: linear-gradient(180deg, #f8fbff 0%, #eff6ff 100%); border-radius: 14px; padding: 20px 24px; text-align: center; cursor: pointer; transition: all 0.15s ease;">
+        <div style="font-size: 1.8rem; margin-bottom: 4px;">📥</div>
+        <div style="font-size: 0.98rem; font-weight: 800; color: #1e3a8a;">
+          ここに PDF ファイルやフォルダをそのままドラッグ＆ドロップ
+        </div>
+        <div style="font-size: 0.78rem; color: #475569; margin-top: 4px;">
+          MacのFinder / Windowsエクスプローラーからフォルダごと投入できます（1ファイル最大25MB・.DS_Store等の不要ファイルは自動除外・日本語ファイル名文字化け対策済）
+        </div>
+      </div>
+
+      <!-- アップロード進捗バー -->
+      <div id="driveUploadProgressWrap"
+        style="display: none; background: #ffffff; border: 1px solid #bae6fd; border-radius: 10px; padding: 10px 14px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-weight: 700; color: #0369a1; margin-bottom: 6px;">
+          <span id="driveUploadProgressText">アップロード準備中...</span>
+          <span id="driveUploadProgressPct">0%</span>
+        </div>
+        <div style="height: 8px; background: #e0f2fe; border-radius: 9999px; overflow: hidden;">
+          <div id="driveUploadProgressBar" style="height: 100%; width: 0%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.2s ease;"></div>
+        </div>
+      </div>
+
+      <!-- フォルダ・ファイル一覧テーブル -->
+      <div id="driveItemsContainer"
+        style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);">
+        <!-- JSで動的描画 -->
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. 給与計算・支給明細書専用画面 -->
   <section id="payrollView" class="app-view-screen" style="display: none;">
 
     <!-- 専用画面トップバー（固定ヘッダー） -->
@@ -8763,11 +8866,27 @@
     </div>
   </div>
 
+  <!-- 共有ドライブ ファイルプレビューモーダル -->
+  <div class="modal-overlay" id="drivePreviewModal" style="z-index: 10080;">
+    <div class="modal-content" style="width: 92vw; max-width: 1080px; height: 88vh; display: flex; flex-direction: column; overflow: hidden;">
+      <div class="modal-header" style="padding: 12px 18px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
+        <h3 id="drivePreviewTitle" style="margin: 0; font-size: 1rem; font-weight: 800; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">プレビュー</h3>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btnDrivePreviewDownload">⬇️ ダウンロード</button>
+          <button type="button" class="modal-close" id="btnCloseDrivePreviewModal" aria-label="閉じる">✕</button>
+        </div>
+      </div>
+      <div id="drivePreviewBody" style="flex: 1; min-height: 0; background: #1e293b; display: flex; align-items: center; justify-content: center; overflow: auto;">
+        <!-- JSでPDF iframeまたは画像を描画 -->
+      </div>
+    </div>
+  </div>
+
   <!-- トースト通知コンテナ -->
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261214_option_nonserial_fix2"></script>
+  <script src="js/app.bundle.js?v=20261214_shared_drive"></script>
 </body>
 
 </html>

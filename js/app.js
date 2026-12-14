@@ -1231,6 +1231,7 @@ function switchAppView(viewName) {
     if (DOM.inventoryHistoryModal) DOM.inventoryHistoryModal.style.display = 'none';
     if (DOM.backupModal) DOM.backupModal.classList.remove('active');
     if (DOM.receiptZoomModal) DOM.receiptZoomModal.classList.remove('active');
+    if (typeof window.closeDrivePreviewModal === 'function') window.closeDrivePreviewModal();
     document.body.style.overflow = '';
 
     // 4. 対象の専用画面をアクティブ化し、必要なデータ描画・初期化を行う
@@ -1344,6 +1345,20 @@ function switchAppView(viewName) {
         } catch (err) {
           console.error('Error initializing payroll view:', err);
         }
+        break;
+
+      case 'drive':
+        // 共有ドライブ専用画面（Mac⇄Windows フォルダ・PDF共有）
+        const driveScreen = document.getElementById('driveViewScreen');
+        if (driveScreen) {
+          driveScreen.classList.add('active');
+        }
+        try {
+          if (typeof window.initSharedDriveView === 'function') window.initSharedDriveView();
+        } catch (err) {
+          console.error('Error initializing shared drive view:', err);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
         break;
 
       case 'items':

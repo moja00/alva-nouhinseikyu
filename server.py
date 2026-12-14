@@ -23,6 +23,8 @@ import threading
 import sys
 import uuid
 import time
+import unicodedata
+import mimetypes
 from email.message import EmailMessage
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -426,8 +428,9 @@ PAYROLL_DIR = os.path.join(DATA_DIR, 'payroll')
 INVOICES_DIR = os.path.join(DATA_DIR, 'invoices')
 EXPENSES_DIR = os.path.join(DATA_DIR, 'expenses')
 BACKUPS_DIR = os.path.join(DATA_DIR, 'backups')
+SHARED_DRIVE_DIR = os.path.join(DATA_DIR, 'shared_drive')
 
-for d in [MASTERS_DIR, COMPANY_DIR, ATTENDANCE_DIR, RECEIPTS_DIR, INVENTORY_DIR, PAYROLL_DIR, INVOICES_DIR, EXPENSES_DIR, BACKUPS_DIR]:
+for d in [MASTERS_DIR, COMPANY_DIR, ATTENDANCE_DIR, RECEIPTS_DIR, INVENTORY_DIR, PAYROLL_DIR, INVOICES_DIR, EXPENSES_DIR, BACKUPS_DIR, SHARED_DRIVE_DIR]:
     os.makedirs(d, exist_ok=True)
 
 ITEMS_MASTER_FILE = os.path.join(MASTERS_DIR, 'items_master.json')
@@ -443,6 +446,277 @@ PREVIOUS_YEAR_INCOME_FILE = os.path.join(PAYROLL_DIR, 'previous_year_income.json
 INVOICES_HISTORY_FILE = os.path.join(INVOICES_DIR, 'invoices_history.json')
 ACTIVE_DOC_FILE = os.path.join(INVOICES_DIR, 'active_doc.json')
 EXPENSES_FILE = os.path.join(EXPENSES_DIR, 'expenses.json')
+DRIVE_ENTRIES_FILE = os.path.join(SHARED_DRIVE_DIR, 'entries.json')
+
+# ==============================================================================
+# 社内共有ドライブ（Dropbox風 フォルダ/ファイル共有）共通ヘルパー
+# ==============================================================================
+DRIVE_COLLECTION = 'drive_entries'
+DRIVE_MAX_FILE_BYTES = 25 * 1024 * 1024
+DRIVE_MAX_ZIP_BYTES = 30 * 1024 * 1024
+DRIVE_IGNORED_FILENAMES = {'.ds_store', 'thumbs.db', 'desktop.ini', '__macosx'}
+
+
+def normalize_drive_name(raw_name):
+    if raw_name is None:
+        return ''
+    name = unicodedata.normalize('NFC', str(raw_name)).strip()
+    name = name.replace('/', '_').replace('\\', '_').replace('\x00', '')
+    return name
+
+
+def is_ignored_drive_filename(name):
+    norm = unicodedata.normalize('NFC', str(name or '')).strip()
+    if not norm:
+        return True
+    low = norm.lower()
+    return low in DRIVE_IGNORED_FILENAMES or norm.startswith('._')
+
+
+def _load_drive_entries():
+    if db:
+        try:
+            return [d.to_dict() for d in db.collection(DRIVE_COLLECTION).stream() if d.exists]
+        except Exception as e:
+            print(f"[Drive] Firestore load error: {e}")
+    if os.path.exists(DRIVE_ENTRIES_FILE):
+        try:
+            with open(DRIVE_ENTRIES_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return data if isinstance(data, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _save_drive_entry(entry):
+    if db:
+        db.collection(DRIVE_COLLECTION).document(entry['id']).set(entry)
+    entries = []
+    if os.path.exists(DRIVE_ENTRIES_FILE):
+        try:
+            with open(DRIVE_ENTRIES_FILE, 'r', encoding='utf-8') as f:
+                entries = json.load(f)
+                if not isinstance(entries, list):
+                    entries = []
+        except Exception:
+            entries = []
+    entries = [e for e in entries if e and e.get('id') != entry['id']]
+    entries.append(entry)
+    with open(DRIVE_ENTRIES_FILE, 'w', encoding='utf-8') as f:
+        json.dump(entries, f, ensure_ascii=False, indent=2)
+
+
+def _delete_drive_entries_metadata(entry_ids):
+    if not entry_ids:
+        return
+    id_set = set(entry_ids)
+    if db:
+        batch = db.batch()
+        count = 0
+        for eid in id_set:
+            batch.delete(db.collection(DRIVE_COLLECTION).document(eid))
+            count += 1
+            if count >= 400:
+                batch.commit()
+                batch = db.batch()
+                count = 0
+        if count > 0:
+            batch.commit()
+    if os.path.exists(DRIVE_ENTRIES_FILE):
+        try:
+            with open(DRIVE_ENTRIES_FILE, 'r', encoding='utf-8') as f:
+                entries = json.load(f)
+            entries = [e for e in entries if e and e.get('id') not in id_set]
+            with open(DRIVE_ENTRIES_FILE, 'w', encoding='utf-8') as f:
+                json.dump(entries, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+
+def _build_drive_breadcrumbs(entries_by_id, folder_id):
+    crumbs = []
+    cur = folder_id or 'root'
+    visited = set()
+    while cur and cur != 'root' and cur not in visited:
+        visited.add(cur)
+        node = entries_by_id.get(cur)
+        if not node or node.get('type') != 'folder':
+            break
+        crumbs.append({'id': node['id'], 'name': node.get('name', 'フォルダ')})
+        cur = node.get('parentId') or 'root'
+    crumbs.reverse()
+    return [{'id': 'root', 'name': '共有ドライブ'}] + crumbs
+
+
+def _build_drive_path_label(entries_by_id, parent_id):
+    crumbs = _build_drive_breadcrumbs(entries_by_id, parent_id)
+    return ' / '.join(c['name'] for c in crumbs)
+
+
+def _ensure_drive_folder(parent_id, folder_name, user_email=''):
+    clean_name = normalize_drive_name(folder_name)
+    if not clean_name or is_ignored_drive_filename(clean_name):
+        raise ValueError('有効なフォルダ名を指定してください')
+    pid = (parent_id or 'root').strip() or 'root'
+    entries = _load_drive_entries()
+    for e in entries:
+        if e and e.get('type') == 'folder' and (e.get('parentId') or 'root') == pid and e.get('name') == clean_name:
+            return e, False
+    now_iso = datetime.now(timezone(timedelta(hours=9))).isoformat()
+    entry = {
+        'id': f"drv_{uuid.uuid4().hex[:16]}",
+        'name': clean_name,
+        'type': 'folder',
+        'parentId': pid,
+        'mimeType': '',
+        'size': 0,
+        'gcsPath': '',
+        'createdBy': user_email or '',
+        'createdAt': now_iso,
+        'updatedAt': now_iso
+    }
+    _save_drive_entry(entry)
+    return entry, True
+
+
+def _write_drive_blob(entry_id, raw_bytes, content_type):
+    gcs_path = f"shared_drive/{entry_id}"
+    if bucket:
+        blob = bucket.blob(gcs_path)
+        blob.upload_from_string(raw_bytes, content_type=content_type or 'application/octet-stream')
+    else:
+        os.makedirs(SHARED_DRIVE_DIR, exist_ok=True)
+        with open(os.path.join(SHARED_DRIVE_DIR, entry_id), 'wb') as f:
+            f.write(raw_bytes)
+    return gcs_path
+
+
+def _read_drive_blob(entry):
+    gcs_path = entry.get('gcsPath') or f"shared_drive/{entry['id']}"
+    if bucket:
+        blob = bucket.blob(gcs_path)
+        if blob.exists():
+            return blob.download_as_bytes()
+    local_path = os.path.join(SHARED_DRIVE_DIR, entry['id'])
+    if os.path.exists(local_path):
+        with open(local_path, 'rb') as f:
+            return f.read()
+    return None
+
+
+def _delete_drive_blob(entry):
+    if entry.get('type') != 'file':
+        return
+    gcs_path = entry.get('gcsPath') or f"shared_drive/{entry['id']}"
+    if bucket:
+        try:
+            blob = bucket.blob(gcs_path)
+            if blob.exists():
+                blob.delete()
+        except Exception as e:
+            print(f"[Drive] GCS delete warning ({gcs_path}): {e}")
+    local_path = os.path.join(SHARED_DRIVE_DIR, entry['id'])
+    if os.path.exists(local_path):
+        try:
+            os.remove(local_path)
+        except Exception:
+            pass
+
+
+def _collect_drive_subtree(entries, root_id):
+    children_map = {}
+    entries_by_id = {}
+    for e in entries:
+        if not e or not e.get('id'):
+            continue
+        entries_by_id[e['id']] = e
+        pid = e.get('parentId') or 'root'
+        children_map.setdefault(pid, []).append(e)
+
+    collected = []
+    queue = []
+    if root_id == 'root':
+        queue = [(c, '') for c in children_map.get('root', [])]
+    else:
+        root_entry = entries_by_id.get(root_id)
+        if not root_entry:
+            return []
+        collected.append((root_entry, ''))
+        if root_entry.get('type') == 'folder':
+            queue.extend([(c, '') for c in children_map.get(root_id, [])])
+
+    while queue:
+        node, rel_prefix = queue.pop(0)
+        name = node.get('name') or 'unnamed'
+        rel_path = f"{rel_prefix}/{name}".lstrip('/') if rel_prefix else name
+        collected.append((node, rel_path))
+        if node.get('type') == 'folder':
+            for child in children_map.get(node['id'], []):
+                queue.append((child, rel_path))
+    return collected
+
+
+def _send_drive_zip_response(handler, folder_id):
+    entries = _load_drive_entries()
+    entries_by_id = {e['id']: e for e in entries if e and e.get('id')}
+    if folder_id != 'root' and folder_id not in entries_by_id:
+        handler._send_json_response({'error': '指定されたフォルダが見つかりません'}, status_code=404)
+        return
+
+    subtree = _collect_drive_subtree(entries, folder_id)
+    file_entries = [(node, rel_path) for node, rel_path in subtree if node.get('type') == 'file']
+    folder_entries = [(node, rel_path) for node, rel_path in subtree if node.get('type') == 'folder' and rel_path]
+
+    est_bytes = sum(int(node.get('size') or 0) for node, _ in file_entries)
+    if est_bytes > DRIVE_MAX_ZIP_BYTES:
+        handler._send_json_response({
+            'error': f'ZIP一括ダウンロード上限（30MB）を超えています（現在約 {est_bytes / (1024*1024):.1f}MB）。サブフォルダ単位または個別ダウンロードをご利用ください。'
+        }, status_code=413)
+        return
+
+    zip_buf = io.BytesIO()
+    used_paths = set()
+    now_local = time.localtime()[:6]
+    with zipfile.ZipFile(zip_buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+        for _, rel_path in folder_entries:
+            dir_arc = rel_path.rstrip('/') + '/'
+            zi = zipfile.ZipInfo(dir_arc, date_time=now_local)
+            zi.flag_bits |= 0x800  # UTF-8 filename flag (Windows Explorer & Mac互換)
+            zf.writestr(zi, b'')
+        for node, rel_path in file_entries:
+            raw_bytes = _read_drive_blob(node)
+            if raw_bytes is None:
+                continue
+            arc_name = rel_path or node.get('name') or 'file'
+            if arc_name in used_paths:
+                stem, ext = os.path.splitext(arc_name)
+                idx = 2
+                while f"{stem}_{idx}{ext}" in used_paths:
+                    idx += 1
+                arc_name = f"{stem}_{idx}{ext}"
+            used_paths.add(arc_name)
+            zi = zipfile.ZipInfo(arc_name, date_time=now_local)
+            zi.flag_bits |= 0x800  # UTF-8 filename flag
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zi, raw_bytes)
+
+    zip_bytes = zip_buf.getvalue()
+    if len(zip_bytes) > DRIVE_MAX_ZIP_BYTES:
+        handler._send_json_response({
+            'error': 'ZIPサイズが上限（30MB）を超えました。サブフォルダ単位または個別ダウンロードをご利用ください。'
+        }, status_code=413)
+        return
+
+    base_name = '共有ドライブ' if folder_id == 'root' else (entries_by_id[folder_id].get('name') or 'folder')
+    zip_filename = f"{normalize_drive_name(base_name)}.zip"
+    encoded_name = urllib.parse.quote(zip_filename)
+    handler.send_response(200)
+    handler.send_header('Content-Type', 'application/zip')
+    handler.send_header('Content-Disposition', f"attachment; filename=\"drive_bundle.zip\"; filename*=UTF-8''{encoded_name}")
+    handler.send_header('Content-Length', str(len(zip_bytes)))
+    handler.end_headers()
+    handler.wfile.write(zip_bytes)
 
 def migrate_legacy_data_files():
     """data/直下に残っている旧ファイルを各カテゴリ専用フォルダへ自動移動"""
@@ -1898,6 +2172,85 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_response(data)
             return
 
+        # 共有ドライブ API (GET)
+        if clean_path == '/api/drive/list':
+            try:
+                qs = urllib.parse.parse_qs(parsed_url.query)
+                parent_id = (qs.get('parentId', ['root'])[0] or 'root').strip() or 'root'
+                search_q = unicodedata.normalize('NFC', (qs.get('q', [''])[0] or '')).strip().lower()
+                entries = _load_drive_entries()
+                entries_by_id = {e['id']: e for e in entries if e and e.get('id')}
+
+                if search_q:
+                    items = [
+                        {
+                            **e,
+                            'pathLabel': _build_drive_path_label(entries_by_id, e.get('parentId') or 'root')
+                        }
+                        for e in entries
+                        if e and search_q in str(e.get('name') or '').lower()
+                    ]
+                    breadcrumbs = [{'id': 'root', 'name': '共有ドライブ'}]
+                else:
+                    if parent_id != 'root' and parent_id not in entries_by_id:
+                        parent_id = 'root'
+                    items = [
+                        e for e in entries
+                        if e and (e.get('parentId') or 'root') == parent_id
+                    ]
+                    breadcrumbs = _build_drive_breadcrumbs(entries_by_id, parent_id)
+
+                items.sort(key=lambda x: (0 if x.get('type') == 'folder' else 1, str(x.get('name') or '').lower()))
+                total_files = sum(1 for e in entries if e and e.get('type') == 'file')
+                total_folders = sum(1 for e in entries if e and e.get('type') == 'folder')
+                total_bytes = sum(int(e.get('size') or 0) for e in entries if e and e.get('type') == 'file')
+                self._send_json_response({
+                    'parentId': parent_id,
+                    'breadcrumbs': breadcrumbs,
+                    'items': items,
+                    'stats': {
+                        'fileCount': total_files,
+                        'folderCount': total_folders,
+                        'totalBytes': total_bytes
+                    }
+                })
+            except Exception as e:
+                self._send_json_response({'error': f'一覧取得に失敗しました: {str(e)}'}, status_code=500)
+            return
+
+        if clean_path.startswith('/api/drive/file/'):
+            entry_id = re.sub(r'[^a-zA-Z0-9_\-]', '', clean_path[len('/api/drive/file/'):].strip())
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            mode = (qs.get('mode', ['download'])[0] or 'download').lower()
+            entries = _load_drive_entries()
+            target = next((e for e in entries if e and e.get('id') == entry_id and e.get('type') == 'file'), None)
+            if not target:
+                self._send_json_response({'error': 'ファイルが見つかりません'}, status_code=404)
+                return
+            raw_bytes = _read_drive_blob(target)
+            if raw_bytes is None:
+                self._send_json_response({'error': 'ファイル本体が見つかりません'}, status_code=404)
+                return
+            filename = normalize_drive_name(target.get('name') or 'file')
+            mime_type = target.get('mimeType') or mimetypes.guess_type(filename)[0] or 'application/octet-stream'
+            disp = 'inline' if mode == 'inline' else 'attachment'
+            encoded_name = urllib.parse.quote(filename)
+            ext = os.path.splitext(filename)[1] or ''
+            ascii_fallback = f"file{ext}" if re.match(r'^\.[a-zA-Z0-9]+$', ext) else "file"
+            self.send_response(200)
+            self.send_header('Content-Type', mime_type)
+            self.send_header('Content-Disposition', f"{disp}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_name}")
+            self.send_header('Content-Length', str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+            return
+
+        if clean_path == '/api/drive/zip':
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            folder_id = (qs.get('folderId', ['root'])[0] or 'root').strip() or 'root'
+            _send_drive_zip_response(self, folder_id)
+            return
+
         # 静的アセット（HTML / JS / CSS / JSON / SVG）の gzip 圧縮配信 ＆ ?v= 付きアセットのキャッシュ制御
         if not clean_path.startswith('/api/'):
             target_path = self.translate_path(clean_path)
@@ -2916,6 +3269,142 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        # 共有ドライブ API (POST)
+        if clean_path == '/api/drive/folder':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else '{}'
+            try:
+                payload = json.loads(post_data)
+                entry, created = _ensure_drive_folder(
+                    payload.get('parentId', 'root'),
+                    payload.get('name', ''),
+                    user.get('email', '') if isinstance(user, dict) else ''
+                )
+                self._send_json_response({'success': True, 'entry': entry, 'created': created})
+            except Exception as e:
+                self._send_json_response({'error': str(e)}, status_code=400)
+            return
+
+        if clean_path == '/api/drive/ensure-path':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else '{}'
+            try:
+                payload = json.loads(post_data)
+                cur_parent = (payload.get('baseParentId') or 'root').strip() or 'root'
+                segments = payload.get('segments') or []
+                user_email = user.get('email', '') if isinstance(user, dict) else ''
+                created_count = 0
+                for seg in segments:
+                    clean_seg = normalize_drive_name(seg)
+                    if not clean_seg or is_ignored_drive_filename(clean_seg):
+                        continue
+                    folder_entry, created = _ensure_drive_folder(cur_parent, clean_seg, user_email)
+                    cur_parent = folder_entry['id']
+                    if created:
+                        created_count += 1
+                self._send_json_response({'success': True, 'folderId': cur_parent, 'createdCount': created_count})
+            except Exception as e:
+                self._send_json_response({'error': str(e)}, status_code=400)
+            return
+
+        if clean_path == '/api/drive/upload':
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            parent_id = (qs.get('parentId', ['root'])[0] or 'root').strip() or 'root'
+            raw_name = qs.get('name', [''])[0]
+            mime_param = (qs.get('mimeType', [''])[0] or '').strip()
+            clean_name = normalize_drive_name(raw_name)
+            content_length = int(self.headers.get('Content-Length', 0))
+            if content_length > DRIVE_MAX_FILE_BYTES:
+                self._send_json_response({'error': f'1ファイルあたりの上限（25MB）を超えています（{clean_name}）'}, status_code=413)
+                return
+            raw_bytes = self.rfile.read(content_length) if content_length > 0 else b''
+            if not clean_name or is_ignored_drive_filename(clean_name):
+                self._send_json_response({'success': True, 'skipped': True, 'name': clean_name})
+                return
+            try:
+                entries = _load_drive_entries()
+                existing = next((
+                    e for e in entries
+                    if e and e.get('type') == 'file' and (e.get('parentId') or 'root') == parent_id and e.get('name') == clean_name
+                ), None)
+                entry_id = existing['id'] if existing else f"drv_{uuid.uuid4().hex[:16]}"
+                mime_type = mime_param or mimetypes.guess_type(clean_name)[0] or 'application/octet-stream'
+                gcs_path = _write_drive_blob(entry_id, raw_bytes, mime_type)
+                now_iso = datetime.now(timezone(timedelta(hours=9))).isoformat()
+                entry = {
+                    'id': entry_id,
+                    'name': clean_name,
+                    'type': 'file',
+                    'parentId': parent_id,
+                    'mimeType': mime_type,
+                    'size': len(raw_bytes),
+                    'gcsPath': gcs_path,
+                    'createdBy': existing.get('createdBy', '') if existing else (user.get('email', '') if isinstance(user, dict) else ''),
+                    'createdAt': existing.get('createdAt', now_iso) if existing else now_iso,
+                    'updatedAt': now_iso
+                }
+                _save_drive_entry(entry)
+                self._send_json_response({'success': True, 'entry': entry, 'replaced': bool(existing)})
+            except Exception as e:
+                self._send_json_response({'error': f'アップロードに失敗しました: {str(e)}'}, status_code=500)
+            return
+
+        if clean_path == '/api/drive/zip':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else '{}'
+            try:
+                payload = json.loads(post_data)
+                folder_id = (payload.get('folderId') or 'root').strip() or 'root'
+                _send_drive_zip_response(self, folder_id)
+            except Exception as e:
+                self._send_json_response({'error': str(e)}, status_code=400)
+            return
+
+        if clean_path == '/api/drive/rename':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else '{}'
+            try:
+                payload = json.loads(post_data)
+                entry_id = str(payload.get('id') or '').strip()
+                new_name = normalize_drive_name(payload.get('name', ''))
+                if not entry_id or not new_name or is_ignored_drive_filename(new_name):
+                    raise ValueError('有効なIDと名前を指定してください')
+                entries = _load_drive_entries()
+                target = next((e for e in entries if e and e.get('id') == entry_id), None)
+                if not target:
+                    self._send_json_response({'error': '対象が見つかりません'}, status_code=404)
+                    return
+                target['name'] = new_name
+                if target.get('type') == 'file':
+                    target['mimeType'] = mimetypes.guess_type(new_name)[0] or target.get('mimeType') or 'application/octet-stream'
+                target['updatedAt'] = datetime.now(timezone(timedelta(hours=9))).isoformat()
+                _save_drive_entry(target)
+                self._send_json_response({'success': True, 'entry': target})
+            except Exception as e:
+                self._send_json_response({'error': str(e)}, status_code=400)
+            return
+
+        if clean_path == '/api/drive/delete':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8') if content_length > 0 else '{}'
+            try:
+                payload = json.loads(post_data)
+                entry_id = str(payload.get('id') or '').strip()
+                if not entry_id or entry_id == 'root':
+                    raise ValueError('削除対象IDが無効です')
+                entries = _load_drive_entries()
+                subtree = _collect_drive_subtree(entries, entry_id)
+                if not subtree:
+                    self._send_json_response({'error': '対象が見つかりません'}, status_code=404)
+                    return
+                for node, _ in subtree:
+                    _delete_drive_blob(node)
+                _delete_drive_entries_metadata([node['id'] for node, _ in subtree])
+                self._send_json_response({'success': True, 'deletedCount': len(subtree)})
+            except Exception as e:
+                self._send_json_response({'error': str(e)}, status_code=400)
             return
 
         self.send_response(404)
