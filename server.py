@@ -1248,6 +1248,8 @@ DELETED_SETTINGS_MAP = {
     'purchase_orders': 'deleted_purchase_orders',
     'clients': 'deleted_clients',
     'manual_journals': 'deleted_manual_journals',
+    'commission_agents': 'deleted_commission_agents',
+    'commission_records': 'deleted_commission_records',
 }
 
 def get_deleted_fs_ids(col_name):
@@ -1294,7 +1296,7 @@ def save_fs_collection(col_name, data_list, id_field='id', deleted_ids=None):
         # 既存ドキュメント取得（attendanceの時刻保護、および invoices/inventory_serials 等の古いupdatedAt先祖返り上書き防止）
         existing_att_map = {}
         existing_ts_map = {}
-        if col_name in ('attendance', 'invoices', 'inventory_serials', 'inventory', 'inventory_lots'):
+        if col_name in ('attendance', 'invoices', 'inventory_serials', 'inventory', 'inventory_lots', 'commission_agents', 'commission_records'):
             try:
                 for doc in db.collection(col_name).stream():
                     d = doc.to_dict() or {}
@@ -1672,11 +1674,17 @@ def fetch_all_sync_snapshot():
         f_prev_inc = pool.submit(get_fs_document, 'settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME)
         f_active_doc = pool.submit(get_fs_document, 'settings', 'active_doc', None)
         f_locked_months = pool.submit(get_fs_document, 'settings', 'locked_months', {'months': []})
+        f_del_com_agents = pool.submit(get_deleted_fs_ids, 'commission_agents')
+        f_del_com_records = pool.submit(get_deleted_fs_ids, 'commission_records')
+        f_com_agents = pool.submit(get_fs_collection, 'commission_agents', [])
+        f_com_records = pool.submit(get_fs_collection, 'commission_records', [])
 
         del_expense_ids = list(f_del_exp.result())
         del_item_ids = list(f_del_item.result())
         del_inventory_ids = list(f_del_inv.result())
         del_po_ids = list(f_del_po.result())
+        del_com_agent_ids = list(f_del_com_agents.result())
+        del_com_record_ids = list(f_del_com_records.result())
         del_inv_doc = f_del_invoices.result()
         del_invoice_ids = list(set(del_inv_doc.get('ids', [])) if isinstance(del_inv_doc, dict) else set())
         cat_doc = f_cats.result() or {}
@@ -1716,6 +1724,10 @@ def fetch_all_sync_snapshot():
             'payrollRecords': f_pay_rec.result(),
             'payrollSettings': f_pay_set.result(),
             'previousYearIncome': f_prev_inc.result(),
+            'commissionAgents': f_com_agents.result(),
+            'commissionRecords': f_com_records.result(),
+            'deletedCommissionAgentIds': del_com_agent_ids,
+            'deletedCommissionRecordIds': del_com_record_ids,
             'activeDoc': active_doc,
             'lockedMonths': locked_months
         }
@@ -1752,6 +1764,10 @@ def build_server_backup_payload():
         'payrollRecords': snap['payrollRecords'],
         'payrollSettings': snap['payrollSettings'],
         'previousYearIncome': snap['previousYearIncome'],
+        'commissionAgents': snap['commissionAgents'],
+        'commissionRecords': snap['commissionRecords'],
+        'deletedCommissionAgentIds': snap['deletedCommissionAgentIds'],
+        'deletedCommissionRecordIds': snap['deletedCommissionRecordIds'],
         'deletedDocIds': snap['deletedInvoiceIds'],
         'deletedExpenseIds': snap['deletedExpenseIds'],
         'deletedItemIds': snap['deletedItemIds'],
@@ -2063,6 +2079,16 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
         # 前年所得・明細データ取得API
         if self.path == '/api/payroll/previous-year':
             self._send_json_response(get_fs_document('settings', 'previous_year_income', DEFAULT_PREVIOUS_YEAR_INCOME))
+            return
+
+        # 外部営業担当マスタ一覧取得API
+        if self.path == '/api/commission/agents':
+            self._send_json_response(get_fs_collection('commission_agents', []), default_fn=str)
+            return
+
+        # 営業マージン支払明細一覧取得API
+        if self.path == '/api/commission/records':
+            self._send_json_response(get_fs_collection('commission_records', []), default_fn=str)
             return
 
         # 請求書履歴一覧取得API
@@ -2401,6 +2427,10 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                     save_fs_document('settings', 'item_categories', existing_cat)
                 if 'lockedMonths' in payload and isinstance(payload['lockedMonths'], list):
                     save_fs_document('settings', 'locked_months', {'months': payload['lockedMonths'], 'updatedAt': datetime.now().isoformat()})
+                if 'commissionAgents' in payload and isinstance(payload['commissionAgents'], list):
+                    save_fs_collection('commission_agents', payload['commissionAgents'], deleted_ids=payload.get('deletedCommissionAgentIds'))
+                if 'commissionRecords' in payload and isinstance(payload['commissionRecords'], list):
+                    save_fs_collection('commission_records', payload['commissionRecords'], deleted_ids=payload.get('deletedCommissionRecordIds'))
                     
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -2473,6 +2503,12 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
 
                 if 'payrollRecords' in payload and isinstance(payload['payrollRecords'], list):
                     _run_replace('payroll_records', payload['payrollRecords'])
+
+                if 'commissionAgents' in payload and isinstance(payload['commissionAgents'], list):
+                    _run_replace('commission_agents', payload['commissionAgents'], del_ids=payload.get('deletedCommissionAgentIds', []))
+
+                if 'commissionRecords' in payload and isinstance(payload['commissionRecords'], list):
+                    _run_replace('commission_records', payload['commissionRecords'], del_ids=payload.get('deletedCommissionRecordIds', []))
 
                 def _run_save_doc(doc_name, doc_data):
                     ok, err = save_fs_document('settings', doc_name, doc_data)
@@ -3139,6 +3175,62 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
             return
 
+        # 外部営業担当マスタ 保存API
+        if self.path == '/api/commission/agents':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8')
+            try:
+                payload = json.loads(post_data)
+                deleted_ids = None
+                records = payload
+                if isinstance(payload, dict):
+                    deleted_ids = payload.get('deletedIds')
+                    records = payload.get('agents', payload.get('list', payload.get('records', [])))
+                if not isinstance(records, list):
+                    raise ValueError("データ形式が配列ではありません")
+                success, err = save_fs_collection("commission_agents", records, deleted_ids=deleted_ids)
+                if not success:
+                    raise Exception(err)
+                print(f"[営業担当マスタ 保存成功] 件数: {len(records)}件 (Firestore)")
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "count": len(records)}, ensure_ascii=False).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        # 営業マージン支払明細 保存API
+        if self.path == '/api/commission/records':
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length).decode('utf-8')
+            try:
+                payload = json.loads(post_data)
+                deleted_ids = None
+                records = payload
+                if isinstance(payload, dict):
+                    deleted_ids = payload.get('deletedIds')
+                    records = payload.get('records', payload.get('list', []))
+                if not isinstance(records, list):
+                    raise ValueError("データ形式が配列ではありません")
+                success, err = save_fs_collection("commission_records", records, deleted_ids=deleted_ids)
+                if not success:
+                    raise Exception(err)
+                print(f"[営業マージン明細 保存成功] 件数: {len(records)}件 (Firestore)")
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "count": len(records)}, ensure_ascii=False).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
         # 前年所得・明細データ保存API
         if self.path == '/api/payroll/previous-year':
             content_length = int(self.headers.get('Content-Length', 0))
@@ -3470,7 +3562,9 @@ class BillCraftHandler(http.server.SimpleHTTPRequestHandler):
                 '/api/purchase-orders': 'purchase_orders',
                 '/api/inventory-serials': 'inventory_serials',
                 '/api/payroll/records': 'payroll_records',
-                '/api/payroll_records': 'payroll_records'
+                '/api/payroll_records': 'payroll_records',
+                '/api/commission/agents': 'commission_agents',
+                '/api/commission/records': 'commission_records'
             }
             col_name = col_map.get(path_clean)
             if col_name and target_id:

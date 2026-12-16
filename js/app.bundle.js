@@ -2172,7 +2172,8 @@ function calculateConsumptionTaxDetails({
     reconciliation: '入金消込手数料',
     reconcile: '入金消込手数料',
     manual: '振替伝票',
-    payroll: '給与仕訳'
+    payroll: '給与仕訳',
+    commission: '営業マージン'
   };
 
   const rows = [];
@@ -4165,7 +4166,11 @@ const KEYS = {
   DELETED_ITEM_IDS: 'billcraft_deleted_item_ids',
   DELETED_INVENTORY_IDS: 'billcraft_deleted_inventory_ids',
   TRASH_HISTORY: 'quickdoc_trash_history',
-  DELETED_SERIALS: 'billcraft_deleted_serials'
+  DELETED_SERIALS: 'billcraft_deleted_serials',
+  COMMISSION_AGENTS: 'billcraft_commission_agents',
+  COMMISSION_RECORDS: 'billcraft_commission_records',
+  DELETED_COMMISSION_AGENT_IDS: 'billcraft_deleted_commission_agent_ids',
+  DELETED_COMMISSION_RECORD_IDS: 'billcraft_deleted_commission_record_ids'
 };
 
 /**
@@ -8744,6 +8749,18 @@ async function syncAuxiliaryMastersWithServer(preFetched = null) {
     console.warn('Sync previous year income error:', prevErr);
   }
 
+  // 7-3. 外部営業担当マスタ・マージン明細の双方向同期
+  try {
+    await syncCommissionWithServer(
+      (hasPre && Array.isArray(preFetched.commissionAgents)) ? preFetched.commissionAgents : null,
+      (hasPre && Array.isArray(preFetched.commissionRecords)) ? preFetched.commissionRecords : null,
+      (hasPre && Array.isArray(preFetched.deletedCommissionAgentIds)) ? preFetched.deletedCommissionAgentIds : null,
+      (hasPre && Array.isArray(preFetched.deletedCommissionRecordIds)) ? preFetched.deletedCommissionRecordIds : null
+    );
+  } catch (comErr) {
+    console.warn('Sync commission data error:', comErr);
+  }
+
   // 9. アクティブ伝票（data/invoices/active_doc.json）の同期
   try {
     const hadLocalActiveDoc = !!localStorage.getItem(KEYS.ACTIVE_DOC);
@@ -9696,6 +9713,10 @@ function buildFullBackupData() {
     payrollRecords: typeof getPayrollRecords === 'function' ? getPayrollRecords() : [],
     payrollSettings: typeof getPayrollSettings === 'function' ? getPayrollSettings() : {},
     previousYearIncome: typeof getPreviousYearIncome === 'function' ? getPreviousYearIncome() : {},
+    commissionAgents: typeof getCommissionAgents === 'function' ? getCommissionAgents() : [],
+    commissionRecords: typeof getCommissionRecords === 'function' ? getCommissionRecords() : [],
+    deletedCommissionAgentIds: typeof getDeletedCommissionAgentIds === 'function' ? Array.from(getDeletedCommissionAgentIds()) : [],
+    deletedCommissionRecordIds: typeof getDeletedCommissionRecordIds === 'function' ? Array.from(getDeletedCommissionRecordIds()) : [],
     trashHistory: typeof getTrashList === 'function' ? getTrashList() : [],
     deletedDocIds: typeof getDeletedDocIds === 'function' ? Array.from(getDeletedDocIds()) : [],
     deletedExpenseIds: typeof getDeletedExpenseIds === 'function' ? Array.from(getDeletedExpenseIds()) : [],
@@ -9765,6 +9786,8 @@ function parseBackupPreview(jsonString) {
         expenses: Array.isArray(data.expenses) ? data.expenses.length : null,
         manualJournals: Array.isArray(data.manualJournals) ? data.manualJournals.length : null,
         payrollRecords: Array.isArray(data.payrollRecords) ? data.payrollRecords.length : null,
+        commissionAgents: Array.isArray(data.commissionAgents) ? data.commissionAgents.length : null,
+        commissionRecords: Array.isArray(data.commissionRecords) ? data.commissionRecords.length : null,
         attendance: Array.isArray(data.attendance) ? data.attendance.length : null
       }
     };
@@ -9888,6 +9911,18 @@ function importDataFromJSON(jsonString) {
     }
     if (Array.isArray(data.deletedSerials)) {
       localStorageSetItemOnly(KEYS.DELETED_SERIALS, JSON.stringify(data.deletedSerials));
+    }
+    if (Array.isArray(data.commissionAgents)) {
+      localStorageSetItemOnly(KEYS.COMMISSION_AGENTS, JSON.stringify(data.commissionAgents));
+    }
+    if (Array.isArray(data.commissionRecords)) {
+      localStorageSetItemOnly(KEYS.COMMISSION_RECORDS, JSON.stringify(data.commissionRecords));
+    }
+    if (Array.isArray(data.deletedCommissionAgentIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_AGENT_IDS, JSON.stringify(data.deletedCommissionAgentIds));
+    }
+    if (Array.isArray(data.deletedCommissionRecordIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_RECORD_IDS, JSON.stringify(data.deletedCommissionRecordIds));
     }
     if (data.appPreferences && typeof data.appPreferences === 'object') {
       if (typeof data.appPreferences.exportBankInfoEn === 'string') {
@@ -11164,6 +11199,276 @@ function deletePayrollRecord(targetMonthOrId) {
 }
 
 // ==========================================================================
+// 外部営業担当マスタ ＆ マージン支払明細 データ管理・同期
+// ==========================================================================
+function getDeletedCommissionAgentIds() {
+  try {
+    const raw = localStorage.getItem(KEYS.DELETED_COMMISSION_AGENT_IDS);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+function recordDeletedCommissionAgentId(id) {
+  if (!id) return;
+  try {
+    const set = getDeletedCommissionAgentIds();
+    set.add(String(id).trim());
+    localStorageSetItemOnly(KEYS.DELETED_COMMISSION_AGENT_IDS, JSON.stringify(Array.from(set).slice(-300)));
+  } catch (e) { }
+}
+function getDeletedCommissionRecordIds() {
+  try {
+    const raw = localStorage.getItem(KEYS.DELETED_COMMISSION_RECORD_IDS);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+function recordDeletedCommissionRecordId(id) {
+  if (!id) return;
+  try {
+    const set = getDeletedCommissionRecordIds();
+    set.add(String(id).trim());
+    localStorageSetItemOnly(KEYS.DELETED_COMMISSION_RECORD_IDS, JSON.stringify(Array.from(set).slice(-500)));
+  } catch (e) { }
+}
+async function fetchServerCommissionAgents() {
+  try {
+    const res = await apiFetch('commission/agents', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+async function saveServerCommissionAgents(agents, deletedIds = null) {
+  try {
+    const delArr = Array.isArray(deletedIds) ? deletedIds : Array.from(getDeletedCommissionAgentIds());
+    const res = await apiFetch('commission/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agents: Array.isArray(agents) ? agents : [], deletedIds: delArr })
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+async function fetchServerCommissionRecords() {
+  try {
+    const res = await apiFetch('commission/records', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+async function saveServerCommissionRecords(records, deletedIds = null) {
+  try {
+    const delArr = Array.isArray(deletedIds) ? deletedIds : Array.from(getDeletedCommissionRecordIds());
+    const res = await apiFetch('commission/records', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records: Array.isArray(records) ? records : [], deletedIds: delArr })
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+function getCommissionAgents() {
+  try {
+    const raw = localStorage.getItem(KEYS.COMMISSION_AGENTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const deleted = getDeletedCommissionAgentIds();
+    return Array.isArray(parsed) ? parsed.filter(a => a && a.id && !deleted.has(String(a.id))) : [];
+  } catch (e) {
+    return [];
+  }
+}
+function getCommissionAgentById(id) {
+  if (!id) return null;
+  return getCommissionAgents().find(a => a.id === id) || null;
+}
+function saveCommissionAgent(agent) {
+  try {
+    if (!agent || !agent.name) return null;
+    const list = getCommissionAgents();
+    const nowIso = new Date().toISOString();
+    const id = agent.id || `cag_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    const idx = list.findIndex(a => a.id === id);
+    const toSave = {
+      ...agent,
+      id,
+      createdAt: (idx >= 0 && list[idx].createdAt) ? list[idx].createdAt : (agent.createdAt || nowIso),
+      updatedAt: nowIso
+    };
+    if (idx >= 0) {
+      list[idx] = toSave;
+    } else {
+      list.unshift(toSave);
+    }
+    localStorageSetItemAndSync(KEYS.COMMISSION_AGENTS, JSON.stringify(list));
+    saveServerCommissionAgents(list).catch(() => { });
+    return toSave;
+  } catch (e) {
+    console.error('Failed to save commission agent:', e);
+    return null;
+  }
+}
+function deleteCommissionAgent(id) {
+  try {
+    if (!id) return false;
+    recordDeletedCommissionAgentId(id);
+    const list = getCommissionAgents().filter(a => a.id !== id);
+    localStorageSetItemAndSync(KEYS.COMMISSION_AGENTS, JSON.stringify(list));
+    deleteServerEntity('commission_agents', id).catch(() => { });
+    saveServerCommissionAgents(list, Array.from(getDeletedCommissionAgentIds())).catch(() => { });
+    return true;
+  } catch (e) {
+    console.error('Failed to delete commission agent:', e);
+    return false;
+  }
+}
+function getCommissionRecords() {
+  try {
+    const raw = localStorage.getItem(KEYS.COMMISSION_RECORDS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const deleted = getDeletedCommissionRecordIds();
+    const list = Array.isArray(parsed) ? parsed.filter(r => r && r.id && !deleted.has(String(r.id))) : [];
+    return list.sort((a, b) => {
+      const pA = String(a.paymentDate || a.targetMonth || '');
+      const pB = String(b.paymentDate || b.targetMonth || '');
+      if (pB !== pA) return pB.localeCompare(pA);
+      return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+    });
+  } catch (e) {
+    return [];
+  }
+}
+function getCommissionRecordById(id) {
+  if (!id) return null;
+  return getCommissionRecords().find(r => r.id === id) || null;
+}
+function saveCommissionRecord(record) {
+  try {
+    if (!record) return null;
+    const list = getCommissionRecords();
+    const nowIso = new Date().toISOString();
+    const id = record.id || `com_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    const idx = list.findIndex(r => r.id === id);
+    const toSave = {
+      ...record,
+      id,
+      createdAt: (idx >= 0 && list[idx].createdAt) ? list[idx].createdAt : (record.createdAt || nowIso),
+      updatedAt: nowIso
+    };
+    if (idx >= 0) {
+      list[idx] = toSave;
+    } else {
+      list.unshift(toSave);
+    }
+    localStorageSetItemAndSync(KEYS.COMMISSION_RECORDS, JSON.stringify(list));
+    saveServerCommissionRecords(list).catch(() => { });
+    return toSave;
+  } catch (e) {
+    console.error('Failed to save commission record:', e);
+    return null;
+  }
+}
+function deleteCommissionRecord(id) {
+  try {
+    if (!id) return false;
+    recordDeletedCommissionRecordId(id);
+    const list = getCommissionRecords().filter(r => r.id !== id);
+    localStorageSetItemAndSync(KEYS.COMMISSION_RECORDS, JSON.stringify(list));
+    deleteServerEntity('commission_records', id).catch(() => { });
+    saveServerCommissionRecords(list, Array.from(getDeletedCommissionRecordIds())).catch(() => { });
+    return true;
+  } catch (e) {
+    console.error('Failed to delete commission record:', e);
+    return false;
+  }
+}
+
+function mergeTimestampedCollection(serverList, localList, deletedSet) {
+  const map = new Map();
+  let needsUpload = false;
+  const serverIds = new Set();
+
+  (Array.isArray(serverList) ? serverList : []).forEach(item => {
+    if (!item || !item.id) return;
+    const id = String(item.id).trim();
+    if (deletedSet.has(id)) return;
+    serverIds.add(id);
+    map.set(id, item);
+  });
+
+  (Array.isArray(localList) ? localList : []).forEach(loc => {
+    if (!loc || !loc.id) return;
+    const id = String(loc.id).trim();
+    if (deletedSet.has(id)) return;
+    const srv = map.get(id);
+    if (!srv) {
+      map.set(id, loc);
+      needsUpload = true;
+    } else {
+      const sMs = srv.updatedAt ? new Date(srv.updatedAt).getTime() : 0;
+      const lMs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+      if (lMs > sMs) {
+        map.set(id, loc);
+        needsUpload = true;
+      }
+    }
+  });
+
+  return { list: Array.from(map.values()), needsUpload };
+}
+async function syncCommissionWithServer(preAgents = null, preRecords = null, preDelAgentIds = null, preDelRecordIds = null) {
+  try {
+    // 1. 営業担当者マスタ
+    const serverAgents = Array.isArray(preAgents) ? preAgents : await fetchServerCommissionAgents();
+    const delAgents = getDeletedCommissionAgentIds();
+    if (Array.isArray(preDelAgentIds)) {
+      preDelAgentIds.forEach(id => id && delAgents.add(String(id).trim()));
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_AGENT_IDS, JSON.stringify(Array.from(delAgents).slice(-300)));
+    }
+    if (Array.isArray(serverAgents)) {
+      const localAgents = getCommissionAgents();
+      const mergedA = mergeTimestampedCollection(serverAgents, localAgents, delAgents);
+      localStorageSetItemOnly(KEYS.COMMISSION_AGENTS, JSON.stringify(mergedA.list));
+      if (mergedA.needsUpload) {
+        saveServerCommissionAgents(mergedA.list, Array.from(delAgents)).catch(() => { });
+      }
+      console.log(`[営業担当同期完了] 全 ${mergedA.list.length} 件を双方向同期しました`);
+    }
+
+    // 2. マージン支払明細
+    const serverRecords = Array.isArray(preRecords) ? preRecords : await fetchServerCommissionRecords();
+    const delRecords = getDeletedCommissionRecordIds();
+    if (Array.isArray(preDelRecordIds)) {
+      preDelRecordIds.forEach(id => id && delRecords.add(String(id).trim()));
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_RECORD_IDS, JSON.stringify(Array.from(delRecords).slice(-500)));
+    }
+    if (Array.isArray(serverRecords)) {
+      const localRecords = getCommissionRecords();
+      const mergedR = mergeTimestampedCollection(serverRecords, localRecords, delRecords);
+      mergedR.list.sort((a, b) => String(b.paymentDate || b.targetMonth || '').localeCompare(String(a.paymentDate || a.targetMonth || '')));
+      localStorageSetItemOnly(KEYS.COMMISSION_RECORDS, JSON.stringify(mergedR.list));
+      if (mergedR.needsUpload) {
+        saveServerCommissionRecords(mergedR.list, Array.from(delRecords)).catch(() => { });
+      }
+      console.log(`[マージン明細同期完了] 全 ${mergedR.list.length} 件を双方向同期しました`);
+    }
+  } catch (err) {
+    console.warn('syncCommissionWithServer error:', err);
+  }
+}
+
+// ==========================================================================
 // 財務会計（複式簿記・振替伝票・期首残高）データ永続化
 // ==========================================================================
 async function saveServerAccountMaster(items) {
@@ -11350,7 +11655,7 @@ function saveManualJournal(journal) {
     const list = getManualJournals();
     // 同一 sourceId の給与仕訳・ロット仕訳が既に存在する場合は既存IDを引き継いで上書き更新（二重計上防止）
     let resolvedId = journal.id;
-    if (!resolvedId && journal.sourceId && (journal.sourceType === 'payroll' || journal.sourceType === 'inventory_lot')) {
+    if (!resolvedId && journal.sourceId && (journal.sourceType === 'payroll' || journal.sourceType === 'inventory_lot' || journal.sourceType === 'commission')) {
       const dupExisting = list.find(j => j && j.sourceType === journal.sourceType && String(j.sourceId || '') === String(journal.sourceId));
       if (dupExisting && dupExisting.id) {
         resolvedId = dupExisting.id;
@@ -11497,7 +11802,11 @@ async function pushAllLocalDataToServer() {
     fiscalSettings: getFiscalSettings(),
     lockedMonths: getLockedMonths(),
     itemCategories: getItemCategoryList(),
-    nonStockCategories: getNonStockCategories()
+    nonStockCategories: getNonStockCategories(),
+    commissionAgents: getCommissionAgents(),
+    commissionRecords: getCommissionRecords(),
+    deletedCommissionAgentIds: Array.from(getDeletedCommissionAgentIds()),
+    deletedCommissionRecordIds: Array.from(getDeletedCommissionRecordIds())
   };
 
   try {
@@ -11688,6 +11997,8 @@ async function pullAllServerDataToLocal(force = false) {
         Array.isArray(data.payrollRecords) ||
         data.payrollSettings !== undefined ||
         data.previousYearIncome !== undefined ||
+        Array.isArray(data.commissionAgents) ||
+        Array.isArray(data.commissionRecords) ||
         'activeDoc' in data
       );
       if (hasAuxInPull) {
@@ -15006,6 +15317,15 @@ if (typeof window !== 'undefined') {
   window.parseBackupPreview = parseBackupPreview;
   window.importDataFromJSON = importDataFromJSON;
   window.restoreAllDataToServer = restoreAllDataToServer;
+  window.getCommissionAgents = getCommissionAgents;
+  window.getCommissionAgentById = getCommissionAgentById;
+  window.saveCommissionAgent = saveCommissionAgent;
+  window.deleteCommissionAgent = deleteCommissionAgent;
+  window.getCommissionRecords = getCommissionRecords;
+  window.getCommissionRecordById = getCommissionRecordById;
+  window.saveCommissionRecord = saveCommissionRecord;
+  window.deleteCommissionRecord = deleteCommissionRecord;
+  window.syncCommissionWithServer = syncCommissionWithServer;
   window.restoreAttendanceFromBackup = function () {
     const backup = localStorage.getItem(KEYS.ATTENDANCE + '_backup');
     if (backup && backup !== '[]') {
@@ -17756,6 +18076,8 @@ function switchAppView(viewName) {
     if (DOM.backupModal) DOM.backupModal.classList.remove('active');
     if (DOM.receiptZoomModal) DOM.receiptZoomModal.classList.remove('active');
     if (typeof window.closeDrivePreviewModal === 'function') window.closeDrivePreviewModal();
+    if (typeof window.closeCommissionAgentModal === 'function') window.closeCommissionAgentModal();
+    if (typeof window.closeCommissionInvoicePicker === 'function') window.closeCommissionInvoicePicker();
     document.body.style.overflow = '';
 
     // 4. 対象の専用画面をアクティブ化し、必要なデータ描画・初期化を行う
@@ -17881,6 +18203,20 @@ function switchAppView(viewName) {
           if (typeof window.initSharedDriveView === 'function') window.initSharedDriveView();
         } catch (err) {
           console.error('Error initializing shared drive view:', err);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        break;
+
+      case 'commission':
+        // 外部営業マージン明細専用画面
+        const commissionScreen = document.getElementById('commissionViewScreen');
+        if (commissionScreen) {
+          commissionScreen.classList.add('active');
+        }
+        try {
+          if (typeof window.initCommissionView === 'function') window.initCommissionView();
+        } catch (err) {
+          console.error('Error initializing commission view:', err);
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         break;
@@ -18025,6 +18361,9 @@ function refreshCurrentViewUI() {
         break;
       case 'payroll':
         if (typeof renderPayrollTable === 'function') renderPayrollTable();
+        break;
+      case 'commission':
+        if (typeof window.refreshCommissionView === 'function') window.refreshCommissionView();
         break;
       case 'invoice':
         if (typeof renderInvoicePreview === 'function') renderInvoicePreview();
@@ -48268,6 +48607,1531 @@ if (typeof window !== 'undefined') {
   window.refreshSharedDriveList = refreshSharedDriveList;
   window.closeDrivePreviewModal = closeDrivePreviewModal;
   window.isDriveIgnoredName = isDriveIgnoredName;
+}
+
+  // ==========================================================================
+  // 外部営業マージン明細・支払管理UIコントローラ
+  // ==========================================================================
+/**
+ * commission.js
+ * 外部営業担当マージン（紹介手数料・業務委託報酬）支払明細管理 & 財務会計連動 & A4支払通知書出力
+ */
+
+const COMMISSION_EXPENSE_ACCOUNTS = {
+  '619': '外注費',
+  '611': '支払手数料'
+};
+
+const COMMISSION_PAYMENT_ACCOUNTS = {
+  '102': '普通預金',
+  '101': '現金',
+  '212': '未払金'
+};
+
+let commissionInitialized = false;
+let currentCommissionRecord = null;
+let editingAgentId = null;
+let invoicePickerSelectedIds = new Set();
+
+// --------------------------------------------------------------------------
+// ユーティリティ
+// --------------------------------------------------------------------------
+function comEscape(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function comFmtYen(num) {
+  const n = Math.round(Number(num) || 0);
+  return '¥' + n.toLocaleString('ja-JP');
+}
+
+function comFmtNum(num) {
+  const n = Math.round(Number(num) || 0);
+  return n.toLocaleString('ja-JP');
+}
+
+function comTodayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function comCurrentMonthStr() {
+  return comTodayStr().slice(0, 7);
+}
+
+function comNotify(msg, type = 'info') {
+  if (typeof window.showToast === 'function') {
+    window.showToast(msg, type);
+  } else {
+    console.log(`[Commission Notify:${type}]`, msg);
+  }
+}
+
+function generateNextCommissionDocNumber(targetMonth) {
+  const ym = (targetMonth || comCurrentMonthStr()).replace('-', '');
+  const prefix = `COM-${ym}-`;
+  const list = typeof window.getCommissionRecords === 'function' ? window.getCommissionRecords() : [];
+  let maxSeq = 0;
+  list.forEach(r => {
+    const num = String((r && r.docNumber) || '');
+    if (num.startsWith(prefix)) {
+      const tail = parseInt(num.slice(prefix.length), 10);
+      if (!isNaN(tail) && tail > maxSeq) maxSeq = tail;
+    }
+  });
+  return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+// --------------------------------------------------------------------------
+// 純粋計算ロジック（単体テスト・フォーム・プレビュー共用）
+// --------------------------------------------------------------------------
+function calculateCommissionLineAmount(line) {
+  if (!line) return 0;
+  if (line.manualOverride) {
+    return Math.round(Number(line.commissionAmount) || 0);
+  }
+  if (line.calcType === 'fixed') {
+    return Math.round(Number(line.fixedAmount) || 0);
+  }
+  const salesBase = Number(line.salesBase) || 0;
+  const ratePct = Number(line.ratePct) || 0;
+  return Math.round(salesBase * (ratePct / 100));
+}
+function calculateCommissionSummary(record) {
+  const lines = Array.isArray(record && record.lines) ? record.lines : [];
+  const linesSum = lines.reduce((acc, l) => acc + calculateCommissionLineAmount(l), 0);
+
+  const taxMode = (record && record.taxMode) || 'exclusive_10';
+  let subtotalExTax = 0;
+  let taxAmount = 0;
+  let grossAmount = 0;
+
+  if (taxMode === 'inclusive_10') {
+    grossAmount = linesSum;
+    taxAmount = Math.floor((grossAmount * 10) / 110);
+    subtotalExTax = grossAmount - taxAmount;
+  } else if (taxMode === 'exempt') {
+    subtotalExTax = linesSum;
+    taxAmount = 0;
+    grossAmount = linesSum;
+  } else {
+    // exclusive_10（外税10%）
+    subtotalExTax = linesSum;
+    taxAmount = Math.floor(subtotalExTax * 0.1);
+    grossAmount = subtotalExTax + taxAmount;
+  }
+
+  const withholdingBasis = (record && record.withholdingBasis) || 'ex_tax';
+  const withholdingBase = withholdingBasis === 'in_tax' ? grossAmount : subtotalExTax;
+  const withholdingMode = (record && record.withholdingMode) || 'none';
+  let withholdingAmount = 0;
+
+  if (withholdingMode === 'rate_1021') {
+    withholdingAmount = Math.floor(Math.max(0, withholdingBase) * 0.1021);
+  } else if (withholdingMode === 'diplomat_120k') {
+    withholdingAmount = Math.floor(Math.max(0, withholdingBase - 120000) * 0.1021);
+  } else if (withholdingMode === 'custom') {
+    const manualAmt = record && record.customWithholdingAmount;
+    if (manualAmt !== undefined && manualAmt !== null && manualAmt !== '' && !isNaN(Number(manualAmt))) {
+      withholdingAmount = Math.max(0, Math.floor(Number(manualAmt)));
+    } else {
+      const ratePct = Number(record && record.withholdingRate) || 0;
+      withholdingAmount = Math.floor(Math.max(0, withholdingBase) * (ratePct / 100));
+    }
+  } else {
+    withholdingAmount = 0;
+  }
+
+  const netPayAmount = grossAmount - withholdingAmount;
+
+  return {
+    linesCount: lines.length,
+    linesSum,
+    subtotalExTax,
+    taxAmount,
+    grossAmount,
+    withholdingBase,
+    withholdingAmount,
+    netPayAmount
+  };
+}
+function buildCommissionJournalPayload(record, summaryOverride = null) {
+  const summary = summaryOverride || calculateCommissionSummary(record);
+  const expCode = COMMISSION_EXPENSE_ACCOUNTS[record.accountCode] ? record.accountCode : '619';
+  const expName = COMMISSION_EXPENSE_ACCOUNTS[expCode];
+  const payCode = COMMISSION_PAYMENT_ACCOUNTS[record.paymentAccountCode] ? record.paymentAccountCode : '102';
+  const payName = COMMISSION_PAYMENT_ACCOUNTS[payCode];
+
+  const agentLabel = record.agentCompany
+    ? `${record.agentName || ''} (${record.agentCompany})`
+    : (record.agentName || '外部営業担当');
+
+  const invNum = String(record.invoiceNumber || '').trim();
+  const invType = record.invoiceType || (invNum ? 'qualified' : 'none');
+  const invVerified = invType === 'qualified' ? Boolean(invNum) : (invType === 'transitional');
+  const expenseTaxType = record.taxMode === 'exempt' ? 'out_of_scope' : 'taxable_10';
+
+  const debitLines = [];
+  if (summary.subtotalExTax !== 0 || summary.grossAmount === 0) {
+    debitLines.push({
+      accountCode: expCode,
+      accountName: expName,
+      subAccount: agentLabel,
+      amount: summary.subtotalExTax,
+      taxType: expenseTaxType,
+      invoiceType: invType,
+      invoiceNumber: invNum,
+      invoiceVerified: invVerified
+    });
+  }
+  if (summary.taxAmount > 0) {
+    debitLines.push({
+      accountCode: '116',
+      accountName: '仮払消費税',
+      subAccount: agentLabel,
+      amount: summary.taxAmount,
+      taxType: 'out_of_scope',
+      invoiceType: invType,
+      invoiceNumber: invNum,
+      invoiceVerified: invVerified
+    });
+  }
+
+  const creditLines = [];
+  if (summary.withholdingAmount > 0) {
+    creditLines.push({
+      accountCode: '214',
+      accountName: '預り金',
+      subAccount: '源泉所得税（営業報酬）',
+      amount: summary.withholdingAmount,
+      taxType: 'out_of_scope'
+    });
+  }
+  if (summary.netPayAmount !== 0 || creditLines.length === 0) {
+    creditLines.push({
+      accountCode: payCode,
+      accountName: payName,
+      subAccount: agentLabel,
+      amount: summary.netPayAmount,
+      taxType: 'out_of_scope'
+    });
+  }
+
+  return {
+    id: record.journalId || undefined,
+    date: record.paymentDate || `${record.targetMonth || comCurrentMonthStr()}-25`,
+    entryNumber: record.docNumber || `COM-${record.targetMonth || ''}`,
+    sourceType: 'commission',
+    sourceId: record.id,
+    description: `外部営業マージン支払 (${agentLabel} / ${record.targetMonth || ''}分 ${record.docNumber || ''})`.trim(),
+    debitLines,
+    creditLines
+  };
+}
+
+// --------------------------------------------------------------------------
+// レコード初期化＆フォーム同期
+// --------------------------------------------------------------------------
+function createEmptyCommissionRecord() {
+  const ym = comCurrentMonthStr();
+  return {
+    id: '',
+    docNumber: generateNextCommissionDocNumber(ym),
+    targetMonth: ym,
+    paymentDate: comTodayStr(),
+    agentId: '',
+    agentName: '',
+    agentCompany: '',
+    agentBankInfo: '',
+    accountCode: '619',
+    paymentAccountCode: '102',
+    syncAccounting: true,
+    status: 'draft',
+    taxMode: 'exclusive_10',
+    invoiceType: 'none',
+    invoiceNumber: '',
+    withholdingMode: 'diplomat_120k',
+    withholdingBasis: 'ex_tax',
+    withholdingRate: 10.21,
+    customWithholdingAmount: '',
+    defaultRate: 10,
+    defaultFixedAmount: 10000,
+    notes: '',
+    journalId: '',
+    lines: []
+  };
+}
+
+function populateAgentDropdown(selectedId = '') {
+  const sel = document.getElementById('comInputAgentId');
+  if (!sel) return;
+  const agents = typeof window.getCommissionAgents === 'function' ? window.getCommissionAgents() : [];
+  let html = '<option value="">-- 外部営業担当を選択（またはマスタ新規登録） --</option>';
+  agents.forEach(a => {
+    const label = a.companyName ? `${a.name}（${a.companyName}）` : a.name;
+    html += `<option value="${comEscape(a.id)}" ${a.id === selectedId ? 'selected' : ''}>${comEscape(label)}</option>`;
+  });
+  sel.innerHTML = html;
+}
+
+function applyAgentDefaultsToRecord(agent) {
+  if (!agent || !currentCommissionRecord) return;
+  currentCommissionRecord.agentId = agent.id;
+  currentCommissionRecord.agentName = agent.name || '';
+  currentCommissionRecord.agentCompany = agent.companyName || '';
+  currentCommissionRecord.agentBankInfo = agent.bankInfo || '';
+  currentCommissionRecord.taxMode = agent.taxMode || 'exclusive_10';
+  currentCommissionRecord.withholdingMode = agent.withholdingMode || (agent.type === 'corporate' ? 'none' : 'diplomat_120k');
+  currentCommissionRecord.withholdingBasis = agent.withholdingBasis || 'ex_tax';
+  currentCommissionRecord.withholdingRate = agent.withholdingRate !== undefined ? Number(agent.withholdingRate) : 10.21;
+  currentCommissionRecord.invoiceType = agent.invoiceType || (agent.invoiceNumber ? 'qualified' : 'none');
+  currentCommissionRecord.invoiceNumber = agent.invoiceNumber || '';
+  currentCommissionRecord.accountCode = agent.defaultAccountCode || '619';
+  currentCommissionRecord.defaultRate = agent.defaultRate !== undefined ? Number(agent.defaultRate) : 10;
+  currentCommissionRecord.defaultFixedAmount = agent.defaultFixedAmount !== undefined ? Number(agent.defaultFixedAmount) : 10000;
+}
+
+function writeRecordToForm(rec) {
+  currentCommissionRecord = JSON.parse(JSON.stringify(rec || createEmptyCommissionRecord()));
+  populateAgentDropdown(currentCommissionRecord.agentId || '');
+
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = v !== undefined && v !== null ? v : '';
+  };
+  const setChk = (id, b) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = Boolean(b);
+  };
+
+  setVal('comInputDocNumber', currentCommissionRecord.docNumber);
+  setVal('comInputTargetMonth', currentCommissionRecord.targetMonth);
+  setVal('comInputPaymentDate', currentCommissionRecord.paymentDate);
+  setVal('comInputAgentName', currentCommissionRecord.agentName);
+  setVal('comInputAgentCompany', currentCommissionRecord.agentCompany);
+  setVal('comInputAgentBankInfo', currentCommissionRecord.agentBankInfo);
+  setVal('comInputAccountCode', currentCommissionRecord.accountCode || '619');
+  setVal('comInputPaymentAccountCode', currentCommissionRecord.paymentAccountCode || '102');
+  setChk('comInputSyncAccounting', currentCommissionRecord.syncAccounting !== false);
+  setVal('comInputTaxMode', currentCommissionRecord.taxMode || 'exclusive_10');
+  setVal('comInputInvoiceType', currentCommissionRecord.invoiceType || 'none');
+  setVal('comInputInvoiceNumber', currentCommissionRecord.invoiceNumber || '');
+  setVal('comInputWithholdingMode', currentCommissionRecord.withholdingMode || 'none');
+  setVal('comInputWithholdingBasis', currentCommissionRecord.withholdingBasis || 'ex_tax');
+  setVal('comInputWithholdingRate', currentCommissionRecord.withholdingRate !== undefined ? currentCommissionRecord.withholdingRate : 10.21);
+  setVal('comInputCustomWithholdingAmt', currentCommissionRecord.customWithholdingAmount !== undefined ? currentCommissionRecord.customWithholdingAmount : '');
+  setVal('comInputNotes', currentCommissionRecord.notes || '');
+
+  toggleCustomWithholdingFields();
+  renderCommissionLinesTable();
+  renderCommissionSummaryAndPreview();
+  updateCommissionStatusBar();
+}
+
+function syncRecordFromForm() {
+  if (!currentCommissionRecord) currentCommissionRecord = createEmptyCommissionRecord();
+  const getVal = (id, fb = '') => {
+    const el = document.getElementById(id);
+    return el ? el.value : fb;
+  };
+  const getChk = (id) => {
+    const el = document.getElementById(id);
+    return el ? Boolean(el.checked) : false;
+  };
+
+  currentCommissionRecord.docNumber = getVal('comInputDocNumber').trim() || generateNextCommissionDocNumber(getVal('comInputTargetMonth'));
+  currentCommissionRecord.targetMonth = getVal('comInputTargetMonth') || comCurrentMonthStr();
+  currentCommissionRecord.paymentDate = getVal('comInputPaymentDate') || comTodayStr();
+  currentCommissionRecord.agentId = getVal('comInputAgentId');
+  currentCommissionRecord.agentName = getVal('comInputAgentName').trim();
+  currentCommissionRecord.agentCompany = getVal('comInputAgentCompany').trim();
+  currentCommissionRecord.agentBankInfo = getVal('comInputAgentBankInfo').trim();
+  currentCommissionRecord.accountCode = getVal('comInputAccountCode', '619');
+  currentCommissionRecord.paymentAccountCode = getVal('comInputPaymentAccountCode', '102');
+  currentCommissionRecord.syncAccounting = getChk('comInputSyncAccounting');
+  currentCommissionRecord.taxMode = getVal('comInputTaxMode', 'exclusive_10');
+  currentCommissionRecord.invoiceType = getVal('comInputInvoiceType', 'none');
+  currentCommissionRecord.invoiceNumber = getVal('comInputInvoiceNumber').trim();
+  currentCommissionRecord.withholdingMode = getVal('comInputWithholdingMode', 'none');
+  currentCommissionRecord.withholdingBasis = getVal('comInputWithholdingBasis', 'ex_tax');
+  currentCommissionRecord.withholdingRate = Number(getVal('comInputWithholdingRate', '10.21')) || 0;
+  const custAmt = getVal('comInputCustomWithholdingAmt').trim();
+  currentCommissionRecord.customWithholdingAmount = custAmt === '' ? '' : Math.max(0, Math.floor(Number(custAmt) || 0));
+  currentCommissionRecord.notes = getVal('comInputNotes');
+
+  return currentCommissionRecord;
+}
+
+function toggleCustomWithholdingFields() {
+  const modeEl = document.getElementById('comInputWithholdingMode');
+  const box = document.getElementById('comCustomWithholdingBox');
+  if (!modeEl || !box) return;
+  box.style.display = modeEl.value === 'custom' ? 'grid' : 'none';
+}
+
+function updateCommissionStatusBar() {
+  const badge = document.getElementById('comStatusBadge');
+  const btnUnconfirm = document.getElementById('btnComUnconfirm');
+  const btnConfirm = document.getElementById('btnComConfirm');
+  if (!currentCommissionRecord) return;
+  const st = currentCommissionRecord.status || 'draft';
+
+  if (badge) {
+    if (st === 'paid') {
+      badge.textContent = currentCommissionRecord.journalId
+        ? '✅ 支払確定（財務会計 仕訳連動中）'
+        : '✅ 支払確定（会計連動なし）';
+      badge.style.background = '#ecfdf5';
+      badge.style.color = '#047857';
+      badge.style.borderColor = '#6ee7b7';
+    } else {
+      badge.textContent = '📝 下書き（未確定）';
+      badge.style.background = '#fffbeb';
+      badge.style.color = '#b45309';
+      badge.style.borderColor = '#fde68a';
+    }
+  }
+  if (btnUnconfirm) {
+    btnUnconfirm.style.display = st === 'paid' ? 'inline-flex' : 'none';
+  }
+  if (btnConfirm) {
+    btnConfirm.innerHTML = st === 'paid'
+      ? '🔄 支払確定データを再更新'
+      : '✅ 支払確定（仕訳連動）';
+  }
+}
+
+// --------------------------------------------------------------------------
+// 明細行テーブル描画・編集
+// --------------------------------------------------------------------------
+function renderCommissionLinesTable() {
+  const tbody = document.getElementById('comLinesTableBody');
+  if (!tbody || !currentCommissionRecord) return;
+  const lines = Array.isArray(currentCommissionRecord.lines) ? currentCommissionRecord.lines : [];
+
+  if (lines.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="7" style="text-align: center; padding: 28px 12px; color: #64748b; background: #f8fafc;">
+          明細行がまだありません。「📄 確定伝票から引用」または「➕ 自由入力行を追加」で報酬明細を追加してください。
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  tbody.innerHTML = lines.map((line, idx) => {
+    const calcAmt = calculateCommissionLineAmount(line);
+    const isRate = line.calcType !== 'fixed';
+    const srcBadge = line.sourceType === 'invoice'
+      ? `<span style="display:inline-block; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">売上引用</span>`
+      : `<span style="display:inline-block; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe;">自由入力</span>`;
+
+    return `
+      <tr data-line-index="${idx}" style="border-bottom: 1px solid #e2e8f0; vertical-align: middle;">
+        <td style="padding: 8px 6px;">
+          <div style="display:flex; flex-direction:column; gap:3px;">
+            <div>${srcBadge}</div>
+            <input type="text" class="form-input com-line-input" data-field="docNumber" data-idx="${idx}"
+              value="${comEscape(line.docNumber || '')}" placeholder="伝票番号等"
+              style="font-size: 0.78rem; padding: 4px 6px;">
+            <input type="date" class="form-input com-line-input" data-field="issueDate" data-idx="${idx}"
+              value="${comEscape(line.issueDate || '')}"
+              style="font-size: 0.75rem; padding: 3px 5px; color:#475569;">
+          </div>
+        </td>
+        <td style="padding: 8px 6px;">
+          <input type="text" class="form-input com-line-input" data-field="clientName" data-idx="${idx}"
+            value="${comEscape(line.clientName || '')}" placeholder="販売先・取引先名"
+            style="font-size: 0.82rem; padding: 4px 6px; margin-bottom: 4px; font-weight: 600;">
+          <input type="text" class="form-input com-line-input" data-field="itemSummary" data-idx="${idx}"
+            value="${comEscape(line.itemSummary || '')}" placeholder="案件名・商品名・摘要"
+            style="font-size: 0.78rem; padding: 4px 6px;">
+        </td>
+        <td style="padding: 8px 6px;">
+          <input type="number" class="form-input com-line-input" data-field="salesBase" data-idx="${idx}"
+            value="${Math.round(Number(line.salesBase) || 0)}" min="0" step="1"
+            style="font-size: 0.82rem; padding: 4px 6px; text-align: right; ${isRate ? '' : 'background:#f8fafc; color:#94a3b8;'}">
+        </td>
+        <td style="padding: 8px 6px;">
+          <select class="form-input com-line-input" data-field="calcType" data-idx="${idx}"
+            style="font-size: 0.8rem; padding: 4px 6px;">
+            <option value="rate" ${isRate ? 'selected' : ''}>定率 (%)</option>
+            <option value="fixed" ${!isRate ? 'selected' : ''}>定額 (円)</option>
+          </select>
+        </td>
+        <td style="padding: 8px 6px;">
+          ${isRate ? `
+            <div style="display:flex; align-items:center; gap:3px;">
+              <input type="number" class="form-input com-line-input" data-field="ratePct" data-idx="${idx}"
+                value="${line.ratePct !== undefined ? line.ratePct : 10}" step="0.1" min="0" max="100"
+                style="font-size: 0.82rem; padding: 4px 6px; text-align: right; width: 70px;">
+              <span style="font-size: 0.78rem; font-weight:700; color:#475569;">%</span>
+            </div>
+          ` : `
+            <div style="display:flex; align-items:center; gap:3px;">
+              <input type="number" class="form-input com-line-input" data-field="fixedAmount" data-idx="${idx}"
+                value="${Math.round(Number(line.fixedAmount) || 0)}" step="100" min="0"
+                style="font-size: 0.82rem; padding: 4px 6px; text-align: right; width: 92px;">
+              <span style="font-size: 0.78rem; font-weight:700; color:#475569;">円</span>
+            </div>
+          `}
+        </td>
+        <td style="padding: 8px 6px;">
+          <input type="number" class="form-input com-line-input" data-field="commissionAmount" data-idx="${idx}"
+            value="${calcAmt}" step="1"
+            style="font-size: 0.88rem; padding: 4px 6px; text-align: right; font-weight: 800; color: #0f172a; background: ${line.manualOverride ? '#fef3c7' : '#ffffff'};">
+          ${line.manualOverride ? `<div style="font-size:10px; color:#b45309; text-align:right; margin-top:2px;">手動上書 <button type="button" class="com-reset-override" data-idx="${idx}" style="border:none; background:none; color:#2563eb; cursor:pointer; text-decoration:underline; font-size:10px; padding:0;">自動に戻す</button></div>` : ''}
+        </td>
+        <td style="padding: 8px 4px; text-align: center;">
+          <button type="button" class="btn btn-secondary btn-xs com-remove-line" data-idx="${idx}"
+            style="color: #dc2626; border-color: #fecaca; background: #fef2f2; padding: 4px 8px;" title="行を削除">✕</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// --------------------------------------------------------------------------
+// 金額集計・自動仕訳プレビュー・A4通知書ライブプレビュー描画
+// --------------------------------------------------------------------------
+function renderCommissionSummaryAndPreview() {
+  const rec = syncRecordFromForm();
+  const s = calculateCommissionSummary(rec);
+
+  const setText = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+  setText('comSumExTax', comFmtYen(s.subtotalExTax));
+  setText('comSumTax', comFmtYen(s.taxAmount));
+  setText('comSumGross', comFmtYen(s.grossAmount));
+  setText('comSumWithholding', s.withholdingAmount > 0 ? `- ${comFmtYen(s.withholdingAmount)}` : '¥0');
+  setText('comSumNetPay', comFmtYen(s.netPayAmount));
+
+  // 自動仕訳プレビュー
+  const jnlBox = document.getElementById('comJournalPreviewBox');
+  if (jnlBox) {
+    if (!rec.syncAccounting) {
+      jnlBox.innerHTML = `<div style="color:#64748b; font-size:0.8rem;">※ 「財務会計連動」が OFF のため、支払確定しても仕訳は起票されません。</div>`;
+    } else {
+      const jp = buildCommissionJournalPayload(rec, s);
+      const debitHtml = jp.debitLines.map(l => `
+        <div style="display:flex; justify-content:space-between; gap:8px;">
+          <span>${comEscape(l.accountCode)} ${comEscape(l.accountName)}</span>
+          <span style="font-weight:700;">${comFmtYen(l.amount)}</span>
+        </div>
+      `).join('');
+      const creditHtml = jp.creditLines.map(l => `
+        <div style="display:flex; justify-content:space-between; gap:8px;">
+          <span>${comEscape(l.accountCode)} ${comEscape(l.accountName)}${l.subAccount ? ` (${comEscape(l.subAccount)})` : ''}</span>
+          <span style="font-weight:700;">${comFmtYen(l.amount)}</span>
+        </div>
+      `).join('');
+      jnlBox.innerHTML = `
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; font-size:0.78rem;">
+          <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:8px;">
+            <div style="font-weight:800; color:#1d4ed8; margin-bottom:4px;">借方（費用・仮払消費税）</div>
+            ${debitHtml}
+          </div>
+          <div style="background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; padding:8px;">
+            <div style="font-weight:800; color:#047857; margin-bottom:4px;">貸方（預り金・支払口座）</div>
+            ${creditHtml}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  // 右ペインのライブプレビュー
+  const previewEl = document.getElementById('comLivePreviewSheet');
+  if (previewEl) {
+    previewEl.innerHTML = buildCommissionStatementBodyHtml(rec, s, false);
+  }
+}
+
+function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
+  const issuer = typeof window.loadIssuerProfile === 'function' ? (window.loadIssuerProfile() || {}) : {};
+  const s = summary || calculateCommissionSummary(rec);
+  const lines = Array.isArray(rec.lines) ? rec.lines : [];
+
+  const recipientCompany = rec.agentCompany ? `<div style="font-size:13px; color:#334155; font-weight:700;">${comEscape(rec.agentCompany)}</div>` : '';
+  const recipientName = rec.agentName ? `${comEscape(rec.agentName)} 様` : '（支払先未指定）';
+  const targetYmText = rec.targetMonth ? `${rec.targetMonth.replace('-', '年')}月度` : '';
+
+  const taxLabelMap = {
+    exclusive_10: '消費税10%（外税）',
+    inclusive_10: '消費税10%（内税）',
+    exempt: '消費税対象外（非課税等）'
+  };
+  const invLabelMap = {
+    qualified: `適格請求書発行事業者 (${rec.invoiceNumber || 'T番号未記入'})`,
+    transitional: '免税事業者等（インボイス経過措置80%控除）',
+    none: '適格登録番号なし'
+  };
+  const whLabelMap = {
+    none: '源泉徴収なし',
+    rate_1021: '源泉徴収 10.21%',
+    diplomat_120k: '外交員報酬（12万円控除後 10.21%）',
+    custom: '源泉徴収（個別指定）'
+  };
+
+  const stampImg = issuer.stampDataUrl
+    ? `<img src="${issuer.stampDataUrl}" alt="社印" style="position:absolute; right:0; top:-6px; width:58px; height:58px; opacity:0.85; pointer-events:none;">`
+    : '';
+
+  const rowsHtml = lines.length > 0
+    ? lines.map((l, idx) => {
+        const amt = calculateCommissionLineAmount(l);
+        const rateDisp = l.calcType === 'fixed'
+          ? `定額 ${comFmtYen(l.fixedAmount)}`
+          : `${Number(l.ratePct || 0)}%`;
+        return `
+          <tr>
+            <td style="padding:7px 8px; border-bottom:1px solid #cbd5e1; text-align:center; color:#64748b;">${idx + 1}</td>
+            <td style="padding:7px 8px; border-bottom:1px solid #cbd5e1;">
+              <div style="font-weight:700; color:#0f172a;">${comEscape(l.clientName || '-')}</div>
+              <div style="font-size:11px; color:#475569;">${comEscape(l.itemSummary || '')}${l.docNumber ? ` 〔${comEscape(l.docNumber)}〕` : ''}</div>
+            </td>
+            <td style="padding:7px 8px; border-bottom:1px solid #cbd5e1; text-align:center; color:#475569; font-size:11px;">${comEscape(l.issueDate || '-')}</td>
+            <td style="padding:7px 8px; border-bottom:1px solid #cbd5e1; text-align:right;">${l.calcType === 'fixed' ? '-' : comFmtYen(l.salesBase)}</td>
+            <td style="padding:7px 8px; border-bottom:1px solid #cbd5e1; text-align:center; font-size:11px;">${comEscape(rateDisp)}</td>
+            <td style="padding:7px 8px; border-bottom:1px solid #cbd5e1; text-align:right; font-weight:700;">${comFmtYen(amt)}</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="6" style="padding:20px; text-align:center; color:#94a3b8; border-bottom:1px solid #cbd5e1;">明細行がありません</td></tr>`;
+
+  return `
+    <div style="font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif; color: #0f172a; padding: ${isForPrint ? '14mm 14mm' : '22px'}; background: #ffffff; line-height: 1.45; font-size: 12px;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom: 3px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 14px;">
+        <div>
+          <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.14em; color: #1e3a8a;">支 払 通 知 書</div>
+          <div style="font-size: 11px; color: #475569; margin-top: 2px;">（外部営業マージン・業務委託報酬明細書）</div>
+        </div>
+        <div style="text-align:right; font-size:11px; color:#334155;">
+          <div>明細番号：<strong>${comEscape(rec.docNumber || '-')}</strong></div>
+          <div>対象月度：<strong>${comEscape(targetYmText)}</strong></div>
+          <div>お支払日：<strong>${comEscape(rec.paymentDate || '-')}</strong></div>
+        </div>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap: 16px; margin-bottom: 16px;">
+        <div style="flex:1;">
+          ${recipientCompany}
+          <div style="font-size: 16px; font-weight: 800; border-bottom: 1px solid #334155; padding-bottom: 4px; margin-bottom: 8px; display:inline-block; min-width: 220px;">
+            ${recipientName}
+          </div>
+          <div style="font-size:11px; color:#475569;">
+            <div>区分：${comEscape(taxLabelMap[rec.taxMode] || '')} ／ ${comEscape(whLabelMap[rec.withholdingMode] || '')}</div>
+            <div>インボイス：${comEscape(invLabelMap[rec.invoiceType] || '')}</div>
+          </div>
+          <div style="margin-top: 10px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 6px; padding: 10px 14px; display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size: 12px; font-weight: 700; color: #1e40af;">差引お支払額（お振込額）</span>
+            <span style="font-size: 20px; font-weight: 900; color: #1e3a8a;">${comFmtYen(s.netPayAmount)}</span>
+          </div>
+        </div>
+
+        <div style="width: 245px; position: relative; font-size: 11px; color: #334155; padding-top: 2px;">
+          ${stampImg}
+          <div style="font-size: 14px; font-weight: 800; color: #0f172a; margin-bottom: 4px;">${comEscape(issuer.name || '株式会社アルバワークス')}</div>
+          ${issuer.zip ? `<div>〒${comEscape(issuer.zip)}</div>` : ''}
+          ${issuer.address ? `<div>${comEscape(issuer.address)}</div>` : ''}
+          ${issuer.tel ? `<div>TEL: ${comEscape(issuer.tel)}</div>` : ''}
+          ${issuer.invoiceNumber ? `<div>登録番号: ${comEscape(issuer.invoiceNumber)}</div>` : ''}
+        </div>
+      </div>
+
+      <table style="width:100%; border-collapse: collapse; margin-bottom: 14px; font-size: 11.5px;">
+        <thead>
+          <tr style="background:#1e3a8a; color:#ffffff;">
+            <th style="padding:7px 8px; width:34px; text-align:center;">No</th>
+            <th style="padding:7px 8px; text-align:left;">顧客名・対象案件 / 伝票番号</th>
+            <th style="padding:7px 8px; width:82px; text-align:center;">計上日</th>
+            <th style="padding:7px 8px; width:96px; text-align:right;">売上基準額</th>
+            <th style="padding:7px 8px; width:82px; text-align:center;">料率/種別</th>
+            <th style="padding:7px 8px; width:96px; text-align:right;">報酬金額</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+
+      <div style="display:flex; justify-content:space-between; gap:16px; align-items:flex-start;">
+        <div style="flex:1; font-size: 11px; color: #334155;">
+          ${rec.agentBankInfo ? `
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; margin-bottom:8px; background:#f8fafc;">
+              <div style="font-weight:700; color:#1e293b; margin-bottom:2px;">【お振込先口座】</div>
+              <div style="white-space:pre-wrap;">${comEscape(rec.agentBankInfo)}</div>
+            </div>
+          ` : ''}
+          ${rec.notes ? `
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px;">
+              <div style="font-weight:700; color:#1e293b; margin-bottom:2px;">【備考・連絡事項】</div>
+              <div style="white-space:pre-wrap;">${comEscape(rec.notes)}</div>
+            </div>
+          ` : ''}
+        </div>
+
+        <table style="width: 260px; border-collapse: collapse; font-size: 11.5px; border: 1px solid #cbd5e1;">
+          <tr>
+            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額（税抜）</td>
+            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.subtotalExTax)}</td>
+          </tr>
+          <tr>
+            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">消費税額等（10%）</td>
+            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.taxAmount)}</td>
+          </tr>
+          <tr>
+            <td style="padding:6px 10px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">税込報酬合計</td>
+            <td style="padding:6px 10px; background:#f1f5f9; text-align:right; font-weight:800; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.grossAmount)}</td>
+          </tr>
+          <tr>
+            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1; color:#b91c1c;">源泉徴収税額</td>
+            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; color:#b91c1c;">${s.withholdingAmount > 0 ? `- ${comFmtYen(s.withholdingAmount)}` : '¥0'}</td>
+          </tr>
+          <tr>
+            <td style="padding:8px 10px; background:#1e3a8a; color:#ffffff; font-weight:800;">差引お支払金額</td>
+            <td style="padding:8px 10px; background:#1e3a8a; color:#ffffff; text-align:right; font-weight:900; font-size:13px;">${comFmtYen(s.netPayAmount)}</td>
+          </tr>
+        </table>
+      </div>
+    </div>
+  `;
+}
+function printCommissionStatement(record = null) {
+  const target = record || syncRecordFromForm();
+  const s = calculateCommissionSummary(target);
+  console.log('【営業マージン印刷】A4支払通知書生成開始', { docNumber: target.docNumber, agentName: target.agentName, netPayAmount: s.netPayAmount });
+
+  const docTitle = `支払通知書_${target.docNumber || ''}_${target.agentName || '外部営業担当'}`;
+  const bodyHtml = buildCommissionStatementBodyHtml(target, s, true);
+  const win = window.open('', '_blank', 'width=920,height=1050');
+  if (!win) {
+    alert('ポップアップがブロックされました。ブラウザのポップアップ許可を有効にして再度お試しください。');
+    return;
+  }
+  win.document.write(`<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>${comEscape(docTitle)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 10mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { margin: 0; padding: 0; background: #e2e8f0; display: flex; flex-direction: column; align-items: center; }
+    .print-toolbar { width: 100%; background: #1e293b; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; font-size: 13px; }
+    .print-toolbar button { background: #2563eb; color: #fff; border: none; padding: 6px 16px; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 13px; }
+    .sheet-wrapper { width: 210mm; min-height: 277mm; background: #ffffff; margin: 16px auto; box-shadow: 0 4px 16px rgba(0,0,0,0.18); }
+    @media print {
+      body { background: #ffffff; }
+      .print-toolbar { display: none !important; }
+      .sheet-wrapper { width: 100%; min-height: auto; margin: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-toolbar">
+    <span>📄 ${comEscape(docTitle)}</span>
+    <div style="display:flex; gap:8px;">
+      <button onclick="window.print()">🖨️ 印刷 / PDFとして保存</button>
+      <button onclick="window.close()" style="background:#475569;">閉じる</button>
+    </div>
+  </div>
+  <div class="sheet-wrapper">${bodyHtml}</div>
+  <script>
+    window.addEventListener('load', function() {
+      setTimeout(function() { window.print(); }, 250);
+    });
+  </script>
+</body>
+</html>`);
+  win.document.close();
+}
+
+// --------------------------------------------------------------------------
+// 保存・支払確定（財務会計連動）・下書き戻し
+// --------------------------------------------------------------------------
+function handleSaveCommissionRecord(mode = 'draft') {
+  const rec = syncRecordFromForm();
+  if (!rec.agentName) {
+    comNotify('外部営業担当名を入力するか、一覧から担当者を選択してください', 'warning');
+    document.getElementById('comInputAgentName')?.focus();
+    return null;
+  }
+  if (!Array.isArray(rec.lines) || rec.lines.length === 0) {
+    comNotify('明細行を1行以上追加してください', 'warning');
+    return null;
+  }
+
+  const s = calculateCommissionSummary(rec);
+  const toSave = {
+    ...rec,
+    id: rec.id || `com_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+    subtotalExTax: s.subtotalExTax,
+    taxAmount: s.taxAmount,
+    grossAmount: s.grossAmount,
+    withholdingAmount: s.withholdingAmount,
+    netPayAmount: s.netPayAmount,
+    status: mode === 'paid' ? 'paid' : (rec.status === 'paid' && mode !== 'unconfirm' ? 'paid' : 'draft')
+  };
+
+  console.log('【営業マージン保存】実行開始', { mode, id: toSave.id, docNumber: toSave.docNumber, status: toSave.status, summary: s });
+
+  if (toSave.status === 'paid' && toSave.syncAccounting) {
+    if (typeof window.saveManualJournal === 'function') {
+      const jp = buildCommissionJournalPayload(toSave, s);
+      const jId = window.saveManualJournal(jp);
+      if (jId) {
+        toSave.journalId = jId;
+        console.log('【営業マージン会計連動】仕訳起票・更新完了', { journalId: jId, debit: jp.debitLines, credit: jp.creditLines });
+      }
+    }
+  } else if (toSave.journalId && (!toSave.syncAccounting || toSave.status !== 'paid')) {
+    if (typeof window.deleteManualJournal === 'function') {
+      window.deleteManualJournal(toSave.journalId);
+      console.log('【営業マージン会計連動解除】仕訳削除完了', { journalId: toSave.journalId });
+    }
+    toSave.journalId = '';
+  }
+
+  const saved = typeof window.saveCommissionRecord === 'function' ? window.saveCommissionRecord(toSave) : null;
+  if (!saved) {
+    comNotify('明細の保存に失敗しました', 'error');
+    return null;
+  }
+
+  writeRecordToForm(saved);
+  renderCommissionHistoryTable();
+  console.log('【営業マージン保存】完了', { id: saved.id, docNumber: saved.docNumber, status: saved.status });
+  comNotify(
+    saved.status === 'paid'
+      ? `✅ 支払確定を保存しました（差引支払額: ${comFmtYen(s.netPayAmount)}）`
+      : `💾 下書き保存しました（${saved.docNumber}）`,
+    'success'
+  );
+  return saved;
+}
+
+function handleUnconfirmCommissionRecord() {
+  if (!currentCommissionRecord || currentCommissionRecord.status !== 'paid') return;
+  if (!confirm('この明細を下書き状態に戻しますか？\n（財務会計へ連動済みの仕訳も自動で取り消されます）')) return;
+  console.log('【営業マージン確定取消】実行開始', { id: currentCommissionRecord.id, journalId: currentCommissionRecord.journalId });
+  if (currentCommissionRecord.journalId && typeof window.deleteManualJournal === 'function') {
+    window.deleteManualJournal(currentCommissionRecord.journalId);
+  }
+  currentCommissionRecord.status = 'draft';
+  currentCommissionRecord.journalId = '';
+  const saved = typeof window.saveCommissionRecord === 'function' ? window.saveCommissionRecord(currentCommissionRecord) : currentCommissionRecord;
+  writeRecordToForm(saved);
+  renderCommissionHistoryTable();
+  comNotify('下書き状態に戻し、会計仕訳連動を解除しました', 'info');
+}
+
+// --------------------------------------------------------------------------
+// 保存済み明細履歴一覧テーブル
+// --------------------------------------------------------------------------
+function renderCommissionHistoryTable() {
+  const tbody = document.getElementById('comHistoryTableBody');
+  const kpiBox = document.getElementById('comHistoryKpiSummary');
+  if (!tbody) return;
+
+  const filterMonth = (document.getElementById('comHistoryMonthFilter')?.value || '').trim();
+  const filterQuery = (document.getElementById('comHistorySearchInput')?.value || '').trim().toLowerCase();
+
+  let records = typeof window.getCommissionRecords === 'function' ? window.getCommissionRecords() : [];
+  if (filterMonth) {
+    records = records.filter(r => (r.targetMonth || '').startsWith(filterMonth) || (r.paymentDate || '').startsWith(filterMonth));
+  }
+  if (filterQuery) {
+    records = records.filter(r =>
+      String(r.docNumber || '').toLowerCase().includes(filterQuery) ||
+      String(r.agentName || '').toLowerCase().includes(filterQuery) ||
+      String(r.agentCompany || '').toLowerCase().includes(filterQuery)
+    );
+  }
+
+  let totalGross = 0;
+  let totalWh = 0;
+  let totalNet = 0;
+  let paidCount = 0;
+  records.forEach(r => {
+    const s = calculateCommissionSummary(r);
+    totalGross += s.grossAmount;
+    totalWh += s.withholdingAmount;
+    totalNet += s.netPayAmount;
+    if (r.status === 'paid') paidCount++;
+  });
+
+  if (kpiBox) {
+    kpiBox.innerHTML = `該当 <strong>${records.length}</strong>件（確定 ${paidCount}件） ／ 税込合計 <strong>${comFmtYen(totalGross)}</strong> ／ 源泉合計 <strong style="color:#b91c1c;">${comFmtYen(totalWh)}</strong> ／ 差引支払合計 <strong style="color:#1e3a8a;">${comFmtYen(totalNet)}</strong>`;
+  }
+
+  if (records.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="8" style="text-align:center; padding:24px; color:#64748b;">該当する営業マージン支払明細はありません。</td>
+      </tr>
+    `;
+    return;
+  }
+
+  tbody.innerHTML = records.map(r => {
+    const s = calculateCommissionSummary(r);
+    const isPaid = r.status === 'paid';
+    const isEditing = currentCommissionRecord && currentCommissionRecord.id === r.id;
+    const statusPill = isPaid
+      ? `<span style="display:inline-block; font-size:11px; font-weight:700; padding:2px 8px; border-radius:9999px; background:#ecfdf5; color:#047857; border:1px solid #6ee7b7;">確定${r.journalId ? '・仕訳済' : ''}</span>`
+      : `<span style="display:inline-block; font-size:11px; font-weight:700; padding:2px 8px; border-radius:9999px; background:#fffbeb; color:#b45309; border:1px solid #fde68a;">下書き</span>`;
+
+    return `
+      <tr style="border-bottom:1px solid #e2e8f0; background:${isEditing ? '#eff6ff' : '#ffffff'};">
+        <td style="padding:8px 10px; font-weight:700; color:#1e3a8a;">${comEscape(r.docNumber || '-')}</td>
+        <td style="padding:8px 10px;">${comEscape(r.targetMonth || '-')} <span style="font-size:11px; color:#64748b;">(${comEscape(r.paymentDate || '-')})</span></td>
+        <td style="padding:8px 10px;">
+          <div style="font-weight:700;">${comEscape(r.agentName || '-')}</div>
+          ${r.agentCompany ? `<div style="font-size:11px; color:#64748b;">${comEscape(r.agentCompany)}</div>` : ''}
+        </td>
+        <td style="padding:8px 10px; text-align:center;">${s.linesCount}件</td>
+        <td style="padding:8px 10px; text-align:right;">${comFmtYen(s.grossAmount)}</td>
+        <td style="padding:8px 10px; text-align:right; color:#b91c1c;">${s.withholdingAmount > 0 ? comFmtYen(s.withholdingAmount) : '-'}</td>
+        <td style="padding:8px 10px; text-align:right; font-weight:800;">${comFmtYen(s.netPayAmount)}</td>
+        <td style="padding:8px 10px; text-align:center;">${statusPill}</td>
+        <td style="padding:8px 10px; text-align:center; white-space:nowrap;">
+          <button type="button" class="btn btn-secondary btn-xs com-hist-edit" data-id="${comEscape(r.id)}" style="margin-right:3px;">編集</button>
+          <button type="button" class="btn btn-primary btn-xs com-hist-print" data-id="${comEscape(r.id)}" style="margin-right:3px; background:#0284c7; border-color:#0284c7;">印刷</button>
+          <button type="button" class="btn btn-secondary btn-xs com-hist-del" data-id="${comEscape(r.id)}" style="color:#dc2626; border-color:#fecaca;">削除</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// --------------------------------------------------------------------------
+// 外部営業担当マスタ モーダル管理
+// --------------------------------------------------------------------------
+function openCommissionAgentModal(presetAgentId = null) {
+  const modal = document.getElementById('commissionAgentModal');
+  if (!modal) return;
+  modal.classList.add('active');
+  renderCommissionAgentList();
+  if (presetAgentId) {
+    loadAgentIntoModalForm(presetAgentId);
+  } else {
+    resetAgentModalForm();
+  }
+}
+
+function closeCommissionAgentModal() {
+  const modal = document.getElementById('commissionAgentModal');
+  if (modal) modal.classList.remove('active');
+}
+
+function resetAgentModalForm() {
+  editingAgentId = null;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('comAgentName', '');
+  setVal('comAgentCompany', '');
+  setVal('comAgentType', 'individual');
+  setVal('comAgentDefaultRate', '10');
+  setVal('comAgentDefaultFixed', '10000');
+  setVal('comAgentTaxMode', 'exclusive_10');
+  setVal('comAgentWhMode', 'diplomat_120k');
+  setVal('comAgentWhBasis', 'ex_tax');
+  setVal('comAgentWhRate', '10.21');
+  setVal('comAgentInvoiceType', 'none');
+  setVal('comAgentInvoiceNum', '');
+  setVal('comAgentAccountCode', '619');
+  setVal('comAgentBankInfo', '');
+  setVal('comAgentNote', '');
+  const titleEl = document.getElementById('comAgentFormModeTitle');
+  if (titleEl) titleEl.textContent = '新規 外部営業担当を登録';
+}
+
+function loadAgentIntoModalForm(agentId) {
+  const agent = typeof window.getCommissionAgentById === 'function' ? window.getCommissionAgentById(agentId) : null;
+  if (!agent) return;
+  editingAgentId = agent.id;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v !== undefined && v !== null ? v : ''; };
+  setVal('comAgentName', agent.name || '');
+  setVal('comAgentCompany', agent.companyName || '');
+  setVal('comAgentType', agent.type || 'individual');
+  setVal('comAgentDefaultRate', agent.defaultRate !== undefined ? agent.defaultRate : 10);
+  setVal('comAgentDefaultFixed', agent.defaultFixedAmount !== undefined ? agent.defaultFixedAmount : 10000);
+  setVal('comAgentTaxMode', agent.taxMode || 'exclusive_10');
+  setVal('comAgentWhMode', agent.withholdingMode || 'none');
+  setVal('comAgentWhBasis', agent.withholdingBasis || 'ex_tax');
+  setVal('comAgentWhRate', agent.withholdingRate !== undefined ? agent.withholdingRate : 10.21);
+  setVal('comAgentInvoiceType', agent.invoiceType || 'none');
+  setVal('comAgentInvoiceNum', agent.invoiceNumber || '');
+  setVal('comAgentAccountCode', agent.defaultAccountCode || '619');
+  setVal('comAgentBankInfo', agent.bankInfo || '');
+  setVal('comAgentNote', agent.note || '');
+  const titleEl = document.getElementById('comAgentFormModeTitle');
+  if (titleEl) titleEl.textContent = `編集中：${agent.name}`;
+}
+
+function handleSaveCommissionAgent() {
+  const getVal = (id, fb = '') => { const el = document.getElementById(id); return el ? el.value : fb; };
+  const name = getVal('comAgentName').trim();
+  if (!name) {
+    comNotify('担当者氏名を入力してください', 'warning');
+    document.getElementById('comAgentName')?.focus();
+    return;
+  }
+  const payload = {
+    id: editingAgentId || undefined,
+    name,
+    companyName: getVal('comAgentCompany').trim(),
+    type: getVal('comAgentType', 'individual'),
+    defaultRate: Number(getVal('comAgentDefaultRate', '10')) || 0,
+    defaultFixedAmount: Math.round(Number(getVal('comAgentDefaultFixed', '0')) || 0),
+    taxMode: getVal('comAgentTaxMode', 'exclusive_10'),
+    withholdingMode: getVal('comAgentWhMode', 'none'),
+    withholdingBasis: getVal('comAgentWhBasis', 'ex_tax'),
+    withholdingRate: Number(getVal('comAgentWhRate', '10.21')) || 0,
+    invoiceType: getVal('comAgentInvoiceType', 'none'),
+    invoiceNumber: getVal('comAgentInvoiceNum').trim(),
+    defaultAccountCode: getVal('comAgentAccountCode', '619'),
+    bankInfo: getVal('comAgentBankInfo').trim(),
+    note: getVal('comAgentNote').trim()
+  };
+  console.log('【外部営業担当マスタ保存】実行開始', payload);
+  const saved = typeof window.saveCommissionAgent === 'function' ? window.saveCommissionAgent(payload) : null;
+  if (!saved) {
+    comNotify('担当者の保存に失敗しました', 'error');
+    return;
+  }
+  renderCommissionAgentList();
+  populateAgentDropdown(currentCommissionRecord?.agentId || saved.id);
+
+  // 現在開いている明細の担当者ならリアルタイム反映確認または選択
+  if (currentCommissionRecord && (!currentCommissionRecord.agentId || currentCommissionRecord.agentId === saved.id)) {
+    applyAgentDefaultsToRecord(saved);
+    writeRecordToForm(currentCommissionRecord);
+  }
+  resetAgentModalForm();
+  comNotify(`外部営業担当「${saved.name}」を保存しました`, 'success');
+}
+
+function renderCommissionAgentList() {
+  const container = document.getElementById('comAgentListBody');
+  if (!container) return;
+  const agents = typeof window.getCommissionAgents === 'function' ? window.getCommissionAgents() : [];
+  if (agents.length === 0) {
+    container.innerHTML = `<div style="padding:20px; text-align:center; color:#64748b; font-size:0.85rem;">まだ外部営業担当が登録されていません。右側フォームから登録してください。</div>`;
+    return;
+  }
+  const taxText = { exclusive_10: '外税10%', inclusive_10: '内税10%', exempt: '対象外' };
+  const whText = { none: '源泉なし', rate_1021: '10.21%', diplomat_120k: '12万控除10.21%', custom: 'カスタム' };
+  container.innerHTML = agents.map(a => `
+    <div style="border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:8px; background:${editingAgentId === a.id ? '#eff6ff' : '#ffffff'}; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div style="min-width:0;">
+        <div style="font-weight:800; color:#0f172a; font-size:0.9rem;">${comEscape(a.name)} ${a.companyName ? `<span style="font-weight:500; color:#64748b; font-size:0.8rem;">(${comEscape(a.companyName)})</span>` : ''}</div>
+        <div style="font-size:0.75rem; color:#475569; margin-top:2px;">
+          料率: ${Number(a.defaultRate || 0)}% ／ 固定: ${comFmtYen(a.defaultFixedAmount || 0)} ／ ${taxText[a.taxMode] || '外税10%'} ／ ${whText[a.withholdingMode] || 'なし'}
+        </div>
+      </div>
+      <div style="display:flex; gap:4px; flex-shrink:0;">
+        <button type="button" class="btn btn-secondary btn-xs com-agent-edit" data-id="${comEscape(a.id)}">編集</button>
+        <button type="button" class="btn btn-secondary btn-xs com-agent-del" data-id="${comEscape(a.id)}" style="color:#dc2626; border-color:#fecaca;">削除</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+// --------------------------------------------------------------------------
+// 確定売上伝票 引用ピッカーモーダル
+// --------------------------------------------------------------------------
+function collectAlreadyUsedInvoiceMap(excludeRecordId = '') {
+  const usedMap = new Map();
+  const records = typeof window.getCommissionRecords === 'function' ? window.getCommissionRecords() : [];
+  records.forEach(r => {
+    if (!r || r.id === excludeRecordId) return;
+    (Array.isArray(r.lines) ? r.lines : []).forEach(l => {
+      if (l && l.sourceType === 'invoice' && l.docId) {
+        const arr = usedMap.get(l.docId) || [];
+        arr.push(`${r.docNumber || r.targetMonth} (${r.agentName || ''})`);
+        usedMap.set(l.docId, arr);
+      }
+    });
+  });
+  return usedMap;
+}
+
+function getConfirmedSalesInvoicesForPicker() {
+  const history = typeof window.getHistoryList === 'function' ? window.getHistoryList(false) : [];
+  const checkConfirmed = typeof window.isActiveConfirmedInvoiceDoc === 'function'
+    ? window.isActiveConfirmedInvoiceDoc
+    : (d) => d && d.docType === 'invoice' && d.status !== 'draft';
+
+  return history
+    .filter(d => d && d.docType === 'invoice' && checkConfirmed(d))
+    .sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || '')));
+}
+
+function openCommissionInvoicePicker() {
+  const modal = document.getElementById('commissionInvoicePickerModal');
+  if (!modal) return;
+  invoicePickerSelectedIds = new Set();
+
+  // デフォルト料率・固定額を現在の担当者または明細設定からセット
+  const rateEl = document.getElementById('comPickerApplyRate');
+  const fixedEl = document.getElementById('comPickerApplyFixed');
+  const agent = currentCommissionRecord?.agentId && typeof window.getCommissionAgentById === 'function'
+    ? window.getCommissionAgentById(currentCommissionRecord.agentId)
+    : null;
+  if (rateEl) rateEl.value = agent ? (agent.defaultRate ?? 10) : (currentCommissionRecord?.defaultRate ?? 10);
+  if (fixedEl) fixedEl.value = agent ? (agent.defaultFixedAmount ?? 10000) : (currentCommissionRecord?.defaultFixedAmount ?? 10000);
+
+  modal.classList.add('active');
+  renderCommissionInvoicePickerList();
+}
+
+function closeCommissionInvoicePicker() {
+  const modal = document.getElementById('commissionInvoicePickerModal');
+  if (modal) modal.classList.remove('active');
+}
+
+function renderCommissionInvoicePickerList() {
+  const tbody = document.getElementById('comPickerTableBody');
+  const countEl = document.getElementById('comPickerSelectedCount');
+  if (!tbody) return;
+
+  const monthFilter = (document.getElementById('comPickerMonthFilter')?.value || '').trim();
+  const query = (document.getElementById('comPickerSearchInput')?.value || '').trim().toLowerCase();
+
+  let docs = getConfirmedSalesInvoicesForPicker();
+  if (monthFilter) {
+    docs = docs.filter(d => String(d.issueDate || '').startsWith(monthFilter));
+  }
+  if (query) {
+    docs = docs.filter(d => {
+      const itemsText = ((d.fullDoc && Array.isArray(d.fullDoc.items)) ? d.fullDoc.items : (d.items || []))
+        .map(it => it.name || '').join(' ').toLowerCase();
+      return String(d.docNumber || '').toLowerCase().includes(query) ||
+        String(d.clientName || '').toLowerCase().includes(query) ||
+        String(d.title || '').toLowerCase().includes(query) ||
+        itemsText.includes(query);
+    });
+  }
+
+  const usedMap = collectAlreadyUsedInvoiceMap(currentCommissionRecord?.id || '');
+  const currentLineDocIds = new Set(
+    (currentCommissionRecord?.lines || []).map(l => l && l.docId).filter(Boolean)
+  );
+
+  if (countEl) {
+    countEl.textContent = `${invoicePickerSelectedIds.size} 件選択中`;
+  }
+
+  if (docs.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="padding:24px; text-align:center; color:#64748b;">条件に一致する確定済みの納品・請求書が見つかりません。</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = docs.map(doc => {
+    const docId = doc.id;
+    const totals = doc.totals || {};
+    const subtotalExTax = Number(totals.subtotal ?? doc.totalAmount ?? 0);
+    const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
+    const itemSummary = itemsArr.map(i => i.name).filter(Boolean).slice(0, 2).join('、') + (itemsArr.length > 2 ? ` 他${itemsArr.length - 2}点` : '');
+    const checked = invoicePickerSelectedIds.has(docId) ? 'checked' : '';
+    const usedElsewhere = usedMap.get(docId);
+    const inCurrent = currentLineDocIds.has(docId);
+
+    let warnHtml = '';
+    if (inCurrent) {
+      warnHtml += `<span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#dbeafe; color:#1d4ed8; margin-right:4px;">編集明細に追加済</span>`;
+    }
+    if (usedElsewhere && usedElsewhere.length > 0) {
+      warnHtml += `<span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#fef2f2; color:#dc2626; border:1px solid #fecaca;">⚠️ 他明細で引用済: ${comEscape(usedElsewhere.join(', '))}</span>`;
+    }
+
+    return `
+      <tr style="border-bottom:1px solid #e2e8f0; cursor:pointer;" class="com-picker-row" data-doc-id="${comEscape(docId)}">
+        <td style="padding:8px; text-align:center;">
+          <input type="checkbox" class="com-picker-chk" data-doc-id="${comEscape(docId)}" ${checked} style="width:16px; height:16px; cursor:pointer;">
+        </td>
+        <td style="padding:8px; font-weight:700; color:#1e3a8a;">
+          <div>${comEscape(doc.docNumber || '-')}</div>
+          <div style="font-size:11px; color:#64748b; font-weight:400;">${comEscape(doc.issueDate || '-')}</div>
+        </td>
+        <td style="padding:8px;">
+          <div style="font-weight:700;">${comEscape(doc.clientName || '-')}</div>
+          ${doc.endUserName ? `<div style="font-size:11px; color:#047857;">ユーザー: ${comEscape(doc.endUserName)}</div>` : ''}
+          ${warnHtml ? `<div style="margin-top:3px;">${warnHtml}</div>` : ''}
+        </td>
+        <td style="padding:8px; font-size:11.5px; color:#334155;">
+          ${doc.title ? `<div style="font-weight:600;">${comEscape(doc.title)}</div>` : ''}
+          <div>${comEscape(itemSummary || '-')}</div>
+        </td>
+        <td style="padding:8px; text-align:right; font-weight:700;">
+          <div>${comFmtYen(subtotalExTax)}</div>
+          <div style="font-size:10px; color:#64748b;">(税抜売上基準)</div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function applySelectedInvoicesToCommission(calcType = 'rate') {
+  if (invoicePickerSelectedIds.size === 0) {
+    comNotify('引用する確定伝票にチェックを入れてください', 'warning');
+    return;
+  }
+  const ratePct = Number(document.getElementById('comPickerApplyRate')?.value ?? 10) || 0;
+  const fixedAmt = Math.round(Number(document.getElementById('comPickerApplyFixed')?.value ?? 0) || 0);
+  const docs = getConfirmedSalesInvoicesForPicker();
+  const docMap = new Map(docs.map(d => [d.id, d]));
+
+  if (!currentCommissionRecord) currentCommissionRecord = createEmptyCommissionRecord();
+  if (!Array.isArray(currentCommissionRecord.lines)) currentCommissionRecord.lines = [];
+
+  let added = 0;
+  invoicePickerSelectedIds.forEach(docId => {
+    const doc = docMap.get(docId);
+    if (!doc) return;
+    const totals = doc.totals || {};
+    const salesBase = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
+    const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
+    const itemSummary = doc.title || itemsArr.map(i => i.name).filter(Boolean).slice(0, 2).join('・') || '売上案件';
+
+    const newLine = {
+      id: `cln_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      sourceType: 'invoice',
+      docId: doc.id,
+      docNumber: doc.docNumber || '',
+      issueDate: doc.issueDate || '',
+      clientName: doc.clientName || '',
+      endUserName: doc.endUserName || '',
+      itemSummary,
+      salesBase,
+      calcType,
+      ratePct,
+      fixedAmount: fixedAmt,
+      manualOverride: false,
+      commissionAmount: 0
+    };
+    newLine.commissionAmount = calculateCommissionLineAmount(newLine);
+    currentCommissionRecord.lines.push(newLine);
+    added++;
+  });
+
+  console.log('【営業マージン伝票引用】追加完了', { added, calcType, ratePct, fixedAmt });
+  closeCommissionInvoicePicker();
+  renderCommissionLinesTable();
+  renderCommissionSummaryAndPreview();
+  comNotify(`確定伝票から ${added} 件の明細を追加しました`, 'success');
+}
+
+function addManualCommissionLine() {
+  if (!currentCommissionRecord) currentCommissionRecord = createEmptyCommissionRecord();
+  if (!Array.isArray(currentCommissionRecord.lines)) currentCommissionRecord.lines = [];
+  const defaultFixed = Number(currentCommissionRecord.defaultFixedAmount) || 10000;
+  const newLine = {
+    id: `cln_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+    sourceType: 'manual',
+    docId: '',
+    docNumber: '',
+    issueDate: currentCommissionRecord.paymentDate || comTodayStr(),
+    clientName: '',
+    itemSummary: '営業活動・紹介報酬',
+    salesBase: 0,
+    calcType: 'fixed',
+    ratePct: Number(currentCommissionRecord.defaultRate) || 10,
+    fixedAmount: defaultFixed,
+    manualOverride: false,
+    commissionAmount: defaultFixed
+  };
+  currentCommissionRecord.lines.push(newLine);
+  renderCommissionLinesTable();
+  renderCommissionSummaryAndPreview();
+}
+
+// --------------------------------------------------------------------------
+// イベントバインド＆初期化（イベント委譲で動的要素の無反応を完全防止）
+// --------------------------------------------------------------------------
+function bindCommissionEventsOnce() {
+  if (commissionInitialized) return;
+  commissionInitialized = true;
+
+  // 静的ボタン
+  document.getElementById('btnComNewRecord')?.addEventListener('click', () => {
+    writeRecordToForm(createEmptyCommissionRecord());
+    comNotify('新規支払明細エディタを開きました', 'info');
+  });
+  document.getElementById('btnComOpenAgentMaster')?.addEventListener('click', () => openCommissionAgentModal(null));
+  document.getElementById('btnComQuickEditAgent')?.addEventListener('click', () => {
+    const selectedId = document.getElementById('comInputAgentId')?.value || null;
+    openCommissionAgentModal(selectedId);
+  });
+  document.getElementById('btnCloseComAgentModal')?.addEventListener('click', closeCommissionAgentModal);
+  document.getElementById('btnComAgentReset')?.addEventListener('click', resetAgentModalForm);
+  document.getElementById('btnComAgentSave')?.addEventListener('click', handleSaveCommissionAgent);
+
+  document.getElementById('btnComPickInvoices')?.addEventListener('click', openCommissionInvoicePicker);
+  document.getElementById('btnCloseComPickerModal')?.addEventListener('click', closeCommissionInvoicePicker);
+  document.getElementById('btnComPickerApplyRate')?.addEventListener('click', () => applySelectedInvoicesToCommission('rate'));
+  document.getElementById('btnComPickerApplyFixed')?.addEventListener('click', () => applySelectedInvoicesToCommission('fixed'));
+  document.getElementById('comPickerMonthFilter')?.addEventListener('change', renderCommissionInvoicePickerList);
+  document.getElementById('comPickerSearchInput')?.addEventListener('input', renderCommissionInvoicePickerList);
+
+  document.getElementById('btnComAddManualLine')?.addEventListener('click', addManualCommissionLine);
+  document.getElementById('btnComSaveDraft')?.addEventListener('click', () => handleSaveCommissionRecord('draft'));
+  document.getElementById('btnComConfirm')?.addEventListener('click', () => handleSaveCommissionRecord('paid'));
+  document.getElementById('btnComUnconfirm')?.addEventListener('click', handleUnconfirmCommissionRecord);
+  document.getElementById('btnComPrint')?.addEventListener('click', () => printCommissionStatement(null));
+
+  // 履歴フィルタ
+  document.getElementById('comHistoryMonthFilter')?.addEventListener('change', renderCommissionHistoryTable);
+  document.getElementById('comHistorySearchInput')?.addEventListener('input', renderCommissionHistoryTable);
+  document.getElementById('btnComHistoryClearFilter')?.addEventListener('click', () => {
+    const m = document.getElementById('comHistoryMonthFilter');
+    const q = document.getElementById('comHistorySearchInput');
+    if (m) m.value = '';
+    if (q) q.value = '';
+    renderCommissionHistoryTable();
+  });
+
+  // 担当者ドロップダウン選択変更時：マスタ設定を自動反映
+  document.getElementById('comInputAgentId')?.addEventListener('change', (e) => {
+    const id = e.target.value;
+    if (!id) return;
+    const agent = typeof window.getCommissionAgentById === 'function' ? window.getCommissionAgentById(id) : null;
+    if (agent) {
+      applyAgentDefaultsToRecord(agent);
+      writeRecordToForm(currentCommissionRecord);
+      comNotify(`担当者「${agent.name}」の設定（税区分・源泉・口座）を反映しました`, 'info');
+    }
+  });
+
+  // フォーム基本項目変更でリアルタイムプレビュー再描画
+  [
+    'comInputDocNumber', 'comInputTargetMonth', 'comInputPaymentDate',
+    'comInputAgentName', 'comInputAgentCompany', 'comInputAgentBankInfo',
+    'comInputAccountCode', 'comInputPaymentAccountCode', 'comInputSyncAccounting',
+    'comInputTaxMode', 'comInputInvoiceType', 'comInputInvoiceNumber',
+    'comInputWithholdingMode', 'comInputWithholdingBasis',
+    'comInputWithholdingRate', 'comInputCustomWithholdingAmt', 'comInputNotes'
+  ].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => {
+      if (id === 'comInputWithholdingMode') toggleCustomWithholdingFields();
+      renderCommissionSummaryAndPreview();
+    });
+    el.addEventListener('change', () => {
+      if (id === 'comInputWithholdingMode') toggleCustomWithholdingFields();
+      if (id === 'comInputTargetMonth' && currentCommissionRecord && !currentCommissionRecord.id) {
+        const docInput = document.getElementById('comInputDocNumber');
+        if (docInput) docInput.value = generateNextCommissionDocNumber(el.value);
+      }
+      renderCommissionSummaryAndPreview();
+    });
+  });
+
+  // イベント委譲：動的要素（明細行・履歴行・担当者一覧・伝票ピッカー）
+  document.addEventListener('input', (e) => {
+    const lineInput = e.target.closest('.com-line-input');
+    if (lineInput && currentCommissionRecord) {
+      const idx = parseInt(lineInput.dataset.idx, 10);
+      const field = lineInput.dataset.field;
+      const line = currentCommissionRecord.lines[idx];
+      if (!line) return;
+
+      if (field === 'salesBase' || field === 'ratePct' || field === 'fixedAmount') {
+        line[field] = Number(lineInput.value) || 0;
+        if (!line.manualOverride) {
+          line.commissionAmount = calculateCommissionLineAmount(line);
+          const amtInput = document.querySelector(`.com-line-input[data-field="commissionAmount"][data-idx="${idx}"]`);
+          if (amtInput) amtInput.value = line.commissionAmount;
+        }
+      } else if (field === 'commissionAmount') {
+        line.manualOverride = true;
+        line.commissionAmount = Math.round(Number(lineInput.value) || 0);
+        lineInput.style.background = '#fef3c7';
+      } else {
+        line[field] = lineInput.value;
+      }
+      renderCommissionSummaryAndPreview();
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    const lineSelect = e.target.closest('.com-line-input[data-field="calcType"]');
+    if (lineSelect && currentCommissionRecord) {
+      const idx = parseInt(lineSelect.dataset.idx, 10);
+      const line = currentCommissionRecord.lines[idx];
+      if (!line) return;
+      line.calcType = lineSelect.value;
+      line.manualOverride = false;
+      line.commissionAmount = calculateCommissionLineAmount(line);
+      renderCommissionLinesTable();
+      renderCommissionSummaryAndPreview();
+      return;
+    }
+
+    const chk = e.target.closest('.com-picker-chk');
+    if (chk) {
+      const docId = chk.dataset.docId;
+      if (chk.checked) invoicePickerSelectedIds.add(docId);
+      else invoicePickerSelectedIds.delete(docId);
+      const countEl = document.getElementById('comPickerSelectedCount');
+      if (countEl) countEl.textContent = `${invoicePickerSelectedIds.size} 件選択中`;
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    // 明細行削除
+    const delLineBtn = e.target.closest('.com-remove-line');
+    if (delLineBtn && currentCommissionRecord) {
+      const idx = parseInt(delLineBtn.dataset.idx, 10);
+      currentCommissionRecord.lines.splice(idx, 1);
+      renderCommissionLinesTable();
+      renderCommissionSummaryAndPreview();
+      return;
+    }
+
+    // 手動上書き解除
+    const resetOvBtn = e.target.closest('.com-reset-override');
+    if (resetOvBtn && currentCommissionRecord) {
+      const idx = parseInt(resetOvBtn.dataset.idx, 10);
+      const line = currentCommissionRecord.lines[idx];
+      if (line) {
+        line.manualOverride = false;
+        line.commissionAmount = calculateCommissionLineAmount(line);
+        renderCommissionLinesTable();
+        renderCommissionSummaryAndPreview();
+      }
+      return;
+    }
+
+    // 履歴一覧の操作
+    const histEditBtn = e.target.closest('.com-hist-edit');
+    if (histEditBtn) {
+      const r = typeof window.getCommissionRecordById === 'function' ? window.getCommissionRecordById(histEditBtn.dataset.id) : null;
+      if (r) {
+        writeRecordToForm(r);
+        document.getElementById('comEditorSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
+
+    const histPrintBtn = e.target.closest('.com-hist-print');
+    if (histPrintBtn) {
+      const r = typeof window.getCommissionRecordById === 'function' ? window.getCommissionRecordById(histPrintBtn.dataset.id) : null;
+      if (r) printCommissionStatement(r);
+      return;
+    }
+
+    const histDelBtn = e.target.closest('.com-hist-del');
+    if (histDelBtn) {
+      const r = typeof window.getCommissionRecordById === 'function' ? window.getCommissionRecordById(histDelBtn.dataset.id) : null;
+      if (!r) return;
+      const msg = r.journalId
+        ? `支払明細「${r.docNumber} (${r.agentName})」を削除しますか？\n※ 財務会計へ連動済みの仕訳も同時に削除されます。`
+        : `支払明細「${r.docNumber} (${r.agentName})」を削除しますか？`;
+      if (!confirm(msg)) return;
+      console.log('【営業マージン削除】実行開始', { id: r.id, docNumber: r.docNumber, journalId: r.journalId });
+      if (r.journalId && typeof window.deleteManualJournal === 'function') {
+        window.deleteManualJournal(r.journalId);
+      }
+      if (typeof window.deleteCommissionRecord === 'function') {
+        window.deleteCommissionRecord(r.id);
+      }
+      if (currentCommissionRecord && currentCommissionRecord.id === r.id) {
+        writeRecordToForm(createEmptyCommissionRecord());
+      }
+      renderCommissionHistoryTable();
+      comNotify(`支払明細「${r.docNumber}」を削除しました`, 'info');
+      return;
+    }
+
+    // 担当者モーダル内の編集・削除
+    const agEditBtn = e.target.closest('.com-agent-edit');
+    if (agEditBtn) {
+      loadAgentIntoModalForm(agEditBtn.dataset.id);
+      renderCommissionAgentList();
+      return;
+    }
+
+    const agDelBtn = e.target.closest('.com-agent-del');
+    if (agDelBtn) {
+      const a = typeof window.getCommissionAgentById === 'function' ? window.getCommissionAgentById(agDelBtn.dataset.id) : null;
+      if (!a) return;
+      if (!confirm(`外部営業担当「${a.name}」をマスタから削除しますか？`)) return;
+      console.log('【外部営業担当削除】実行開始', { id: a.id, name: a.name });
+      if (typeof window.deleteCommissionAgent === 'function') window.deleteCommissionAgent(a.id);
+      if (editingAgentId === a.id) resetAgentModalForm();
+      renderCommissionAgentList();
+      populateAgentDropdown(currentCommissionRecord?.agentId || '');
+      comNotify(`担当者「${a.name}」を削除しました`, 'info');
+      return;
+    }
+
+    // ピッカー行クリックでチェック反転（checkbox直接クリック時はブラウザ既定に任せる）
+    const pickerRow = e.target.closest('.com-picker-row');
+    if (pickerRow && !e.target.classList.contains('com-picker-chk')) {
+      const docId = pickerRow.dataset.docId;
+      const chk = pickerRow.querySelector('.com-picker-chk');
+      if (chk) {
+        chk.checked = !chk.checked;
+        if (chk.checked) invoicePickerSelectedIds.add(docId);
+        else invoicePickerSelectedIds.delete(docId);
+        const countEl = document.getElementById('comPickerSelectedCount');
+        if (countEl) countEl.textContent = `${invoicePickerSelectedIds.size} 件選択中`;
+      }
+    }
+  });
+}
+function refreshCommissionView() {
+  populateAgentDropdown(currentCommissionRecord?.agentId || '');
+  renderCommissionHistoryTable();
+  if (currentCommissionRecord) {
+    renderCommissionLinesTable();
+    renderCommissionSummaryAndPreview();
+    updateCommissionStatusBar();
+  }
+}
+function initCommissionView() {
+  console.log('【画面初期化】initCommissionView 実行開始');
+  bindCommissionEventsOnce();
+  if (!currentCommissionRecord) {
+    currentCommissionRecord = createEmptyCommissionRecord();
+  }
+  writeRecordToForm(currentCommissionRecord);
+  renderCommissionHistoryTable();
+
+  // バックグラウンドで最新マスタ・明細を15秒クールダウンで同期
+  const now = Date.now();
+  if (now - (window._lastCommissionSyncAt || 0) >= 15000 && typeof window.syncCommissionWithServer === 'function') {
+    window._lastCommissionSyncAt = now;
+    window.syncCommissionWithServer().then(() => {
+      refreshCommissionView();
+    }).catch(() => { });
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.initCommissionView = initCommissionView;
+  window.refreshCommissionView = refreshCommissionView;
+  window.calculateCommissionLineAmount = calculateCommissionLineAmount;
+  window.calculateCommissionSummary = calculateCommissionSummary;
+  window.buildCommissionJournalPayload = buildCommissionJournalPayload;
+  window.printCommissionStatement = printCommissionStatement;
+  window.closeCommissionAgentModal = closeCommissionAgentModal;
+  window.closeCommissionInvoicePicker = closeCommissionInvoicePicker;
 }
 
 })();

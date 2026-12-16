@@ -48,6 +48,9 @@ with open('js/analytics-views.js', 'r', encoding='utf-8') as f:
 with open('js/drive.js', 'r', encoding='utf-8') as f:
     drive_code = clean_code(f.read())
 
+with open('js/commission.js', 'r', encoding='utf-8') as f:
+    commission_code = clean_code(f.read())
+
 bundle_content = f"""/**
  * app.bundle.js
  * BillCraft ERP - 納品・請求 ＋ 財務会計・入金消込・経費OCR・勤怠管理（タイムカード）
@@ -116,6 +119,11 @@ bundle_content = f"""/**
   // 共有ドライブ（Mac⇄Windows フォルダ・PDF共有UIコントローラ）
   // ==========================================================================
 {drive_code}
+
+  // ==========================================================================
+  // 外部営業マージン明細・支払管理UIコントローラ
+  // ==========================================================================
+{commission_code}
 
 }})();
 """

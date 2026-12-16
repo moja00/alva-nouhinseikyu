@@ -1233,6 +1233,8 @@ function switchAppView(viewName) {
     if (DOM.backupModal) DOM.backupModal.classList.remove('active');
     if (DOM.receiptZoomModal) DOM.receiptZoomModal.classList.remove('active');
     if (typeof window.closeDrivePreviewModal === 'function') window.closeDrivePreviewModal();
+    if (typeof window.closeCommissionAgentModal === 'function') window.closeCommissionAgentModal();
+    if (typeof window.closeCommissionInvoicePicker === 'function') window.closeCommissionInvoicePicker();
     document.body.style.overflow = '';
 
     // 4. 対象の専用画面をアクティブ化し、必要なデータ描画・初期化を行う
@@ -1358,6 +1360,20 @@ function switchAppView(viewName) {
           if (typeof window.initSharedDriveView === 'function') window.initSharedDriveView();
         } catch (err) {
           console.error('Error initializing shared drive view:', err);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        break;
+
+      case 'commission':
+        // 外部営業マージン明細専用画面
+        const commissionScreen = document.getElementById('commissionViewScreen');
+        if (commissionScreen) {
+          commissionScreen.classList.add('active');
+        }
+        try {
+          if (typeof window.initCommissionView === 'function') window.initCommissionView();
+        } catch (err) {
+          console.error('Error initializing commission view:', err);
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         break;
@@ -1502,6 +1518,9 @@ function refreshCurrentViewUI() {
         break;
       case 'payroll':
         if (typeof renderPayrollTable === 'function') renderPayrollTable();
+        break;
+      case 'commission':
+        if (typeof window.refreshCommissionView === 'function') window.refreshCommissionView();
         break;
       case 'invoice':
         if (typeof renderInvoicePreview === 'function') renderInvoicePreview();

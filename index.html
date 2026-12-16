@@ -294,6 +294,21 @@
           </div>
         </div>
 
+        <!-- 8-2. 外部営業マージン明細（紹介手数料・支払通知書・会計仕訳連動） -->
+        <div class="portal-card card-commission" onclick="window.switchAppView && window.switchAppView('commission')"
+          title="外部営業マージン明細専用画面を開く" style="border-top-color: #7c3aed; cursor: pointer;">
+          <div class="portal-card-header">
+            <div class="portal-card-icon icon-commission" style="background: #f5f3ff; color: #7c3aed;">🤝</div>
+            <span class="portal-card-tag tag-commission"
+              style="background: #f5f3ff; color: #7c3aed; font-weight: 700;">報酬・支払通知書</span>
+          </div>
+          <h3 class="portal-card-title">営業マージン明細</h3>
+          <p class="portal-card-desc">外部営業担当への紹介手数料・報酬明細を作成。確定売上伝票から定率(%)・固定額で自動計算、源泉・消費税設定、A4支払通知書印刷＆会計連動。</p>
+          <div class="portal-card-footer">
+            <span class="portal-card-action" style="color: #7c3aed; font-weight: 700;">専用画面を開く <span class="arrow">→</span></span>
+          </div>
+        </div>
+
         <!-- 9. 共有ファイル・ドライブ（Mac⇄Windows PDF・フォルダ共有） -->
         <div class="portal-card card-drive" onclick="window.switchAppView && window.switchAppView('drive')"
           title="共有ドライブ専用画面を開く" style="border-top-color: #0284c7; cursor: pointer;">
@@ -357,7 +372,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.14-mold-tax-nonrefundable</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
         </div>
       </div>
 
@@ -6015,7 +6030,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-mold-tax-nonrefundable</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -6258,7 +6273,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">共有ドライブ（フォルダ・PDF共有）</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.14-mold-tax-nonrefundable</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
           </div>
           <span class="view-screen-subtitle">Mac ⇄ Windows 間でPDF入りフォルダを丸ごと共有・ブラウザ内プレビュー・文字化け防止ZIP一括ダウンロード</span>
         </div>
@@ -6949,6 +6964,442 @@
 
   </section>
 
+  <!-- 7. 外部営業マージン明細・支払管理専用画面 -->
+  <section id="commissionViewScreen" class="app-view-screen">
+    <div class="view-screen-header">
+      <div class="view-screen-header-left">
+        <div class="view-screen-icon-badge" style="background: #f5f3ff; color: #7c3aed;">🤝</div>
+        <div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h2 class="view-screen-title" style="margin: 0;">外部営業マージン明細・支払管理</h2>
+            <span
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
+          </div>
+          <span class="view-screen-subtitle">外部営業担当への紹介手数料・報酬計算（確定伝票引用/自由入力）・消費税/源泉徴収設定・A4支払通知書印刷＆財務会計連動</span>
+        </div>
+      </div>
+
+      <div class="view-screen-header-actions" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+        <button type="button" id="btnComNewRecord" class="btn btn-secondary btn-sm"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700; border-color: #c4b5fd; color: #6d28d9; background: #f5f3ff;">
+          ✨ 新規明細を作成
+        </button>
+        <button type="button" id="btnComOpenAgentMaster" class="btn btn-secondary btn-sm"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700;">
+          👥 外部営業担当マスタ管理
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="window.switchAppView && window.switchAppView('portal')"
+          style="display: inline-flex; align-items: center; gap: 5px; font-weight: 700;">
+          🏠 業務MENUへ戻る
+        </button>
+      </div>
+    </div>
+
+    <div class="view-screen-content" style="flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 18px;">
+      <!-- 1. 保存済み支払明細一覧カード -->
+      <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px;">
+          <div>
+            <h3 style="margin: 0; font-size: 1rem; font-weight: 800; color: #0f172a;">📋 支払明細・通知書 履歴一覧</h3>
+            <div id="comHistoryKpiSummary" style="font-size: 0.78rem; color: #475569; margin-top: 2px;">読込中...</div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <input type="month" id="comHistoryMonthFilter" class="form-input" style="font-size: 0.82rem; padding: 5px 8px; width: 145px;">
+            <input type="search" id="comHistorySearchInput" class="form-input" placeholder="担当者・番号で検索..."
+              style="font-size: 0.82rem; padding: 5px 10px; width: 200px;">
+            <button type="button" id="btnComHistoryClearFilter" class="btn btn-secondary btn-xs">クリア</button>
+          </div>
+        </div>
+        <div style="overflow-x: auto; max-height: 240px; border: 1px solid #e2e8f0; border-radius: 8px;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 0.82rem;">
+            <thead style="position: sticky; top: 0; background: #f8fafc; border-bottom: 1px solid #cbd5e1; z-index: 1;">
+              <tr>
+                <th style="padding: 8px 10px; text-align: left;">明細番号</th>
+                <th style="padding: 8px 10px; text-align: left;">対象月（支払日）</th>
+                <th style="padding: 8px 10px; text-align: left;">外部営業担当</th>
+                <th style="padding: 8px 10px; text-align: center;">明細数</th>
+                <th style="padding: 8px 10px; text-align: right;">税込報酬</th>
+                <th style="padding: 8px 10px; text-align: right;">源泉徴収</th>
+                <th style="padding: 8px 10px; text-align: right;">差引支払額</th>
+                <th style="padding: 8px 10px; text-align: center;">ステータス</th>
+                <th style="padding: 8px 10px; text-align: center;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="comHistoryTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2. エディタ（左） ＋ A4支払通知書ライブプレビュー（右） -->
+      <div id="comEditorSection" style="display: grid; grid-template-columns: minmax(460px, 1.15fr) minmax(380px, 0.85fr); gap: 18px; align-items: start;">
+        <!-- 左：支払明細作成・編集エディタ -->
+        <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 14px;">
+            <span id="comStatusBadge" style="font-size: 0.78rem; font-weight: 800; padding: 3px 10px; border-radius: 9999px; border: 1px solid #fde68a; background: #fffbeb; color: #b45309;">📝 下書き（未確定）</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" id="btnComSaveDraft" class="btn btn-secondary btn-sm" style="font-weight: 700;">💾 下書き保存</button>
+              <button type="button" id="btnComConfirm" class="btn btn-primary btn-sm" style="background: #059669; border-color: #059669; font-weight: 700;">✅ 支払確定（仕訳連動）</button>
+              <button type="button" id="btnComUnconfirm" class="btn btn-secondary btn-sm" style="display: none; color: #b91c1c; border-color: #fca5a5; background: #fef2f2; font-weight: 700;">↩️ 下書きに戻す</button>
+              <button type="button" id="btnComPrint" class="btn btn-primary btn-sm" style="background: #0284c7; border-color: #0284c7; font-weight: 700;">🖨️ A4印刷 / PDF</button>
+            </div>
+          </div>
+
+          <!-- 基本情報・担当者選択 -->
+          <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px;">
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">明細番号</label>
+              <input type="text" id="comInputDocNumber" class="form-input" style="font-size:0.85rem; font-weight:700;">
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">対象月度</label>
+              <input type="month" id="comInputTargetMonth" class="form-input" style="font-size:0.85rem;">
+            </div>
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:3px;">支払日（仕訳計上日）</label>
+              <input type="date" id="comInputPaymentDate" class="form-input" style="font-size:0.85rem;">
+            </div>
+          </div>
+
+          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
+              <label style="font-size:0.78rem; font-weight:800; color:#1e293b;">👥 外部営業担当（マスタ呼出 ／ 直接入力可）</label>
+              <button type="button" id="btnComQuickEditAgent" class="btn btn-secondary btn-xs" style="font-size:0.74rem;">＋ マスタ編集 / 新規追加</button>
+            </div>
+            <select id="comInputAgentId" class="form-input" style="font-size:0.85rem; margin-bottom:8px; font-weight:600;"></select>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+              <div>
+                <label style="display:block; font-size:0.72rem; color:#64748b;">支払先 氏名 *</label>
+                <input type="text" id="comInputAgentName" class="form-input" placeholder="例：山田 太郎" style="font-size:0.84rem; font-weight:700;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.72rem; color:#64748b;">屋号・会社名（任意）</label>
+                <input type="text" id="comInputAgentCompany" class="form-input" placeholder="例：〇〇エージェンシー" style="font-size:0.84rem;">
+              </div>
+            </div>
+            <div style="margin-top:8px;">
+              <label style="display:block; font-size:0.72rem; color:#64748b;">振込先口座（支払通知書に記載されます）</label>
+              <input type="text" id="comInputAgentBankInfo" class="form-input" placeholder="例：〇〇銀行 〇〇支店 普通 1234567 名義：..." style="font-size:0.8rem;">
+            </div>
+          </div>
+
+          <!-- 税金・インボイス・源泉徴収・会計科目設定 -->
+          <div style="background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 8px; padding: 10px 12px; margin-bottom: 14px;">
+            <div style="font-size: 0.78rem; font-weight: 800; color: #5b21b6; margin-bottom: 8px;">⚖️ 消費税・インボイス・源泉徴収・会計設定</div>
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px;">
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">消費税区分</label>
+                <select id="comInputTaxMode" class="form-input" style="font-size:0.8rem;">
+                  <option value="exclusive_10">外税 10%（報酬+10%）</option>
+                  <option value="inclusive_10">内税 10%（税込入力）</option>
+                  <option value="exempt">対象外（非課税等）</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">インボイス区分</label>
+                <select id="comInputInvoiceType" class="form-input" style="font-size:0.8rem;">
+                  <option value="none">T番号なし（免税・一般）</option>
+                  <option value="qualified">適格事業者（100%控除）</option>
+                  <option value="transitional">経過措置（80%控除）</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">登録番号（T番号）</label>
+                <input type="text" id="comInputInvoiceNumber" class="form-input" placeholder="T1234567890123" style="font-size:0.8rem;">
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">源泉徴収の計算方式</label>
+                <select id="comInputWithholdingMode" class="form-input" style="font-size:0.8rem;">
+                  <option value="diplomat_120k">外交員報酬（(対象額−12万円)×10.21%）</option>
+                  <option value="rate_1021">通常報酬（対象額×10.21%）</option>
+                  <option value="none">源泉徴収なし（法人等）</option>
+                  <option value="custom">カスタム率・直接金額指定</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">源泉計算ベース</label>
+                <select id="comInputWithholdingBasis" class="form-input" style="font-size:0.8rem;">
+                  <option value="ex_tax">税抜本体額（原則）</option>
+                  <option value="in_tax">税込金額ベース</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">費用勘定科目</label>
+                <select id="comInputAccountCode" class="form-input" style="font-size:0.8rem;">
+                  <option value="619">619 外注費</option>
+                  <option value="611">611 支払手数料</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="comCustomWithholdingBox" style="display: none; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; background: #ede9fe; padding: 6px 8px; border-radius: 6px;">
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#5b21b6;">カスタム源泉税率 (%)</label>
+                <input type="number" id="comInputWithholdingRate" class="form-input" step="0.01" value="10.21" style="font-size:0.8rem;">
+              </div>
+              <div>
+                <label style="display:block; font-size:0.72rem; font-weight:700; color:#5b21b6;">源泉徴収額 直接入力（優先）</label>
+                <input type="number" id="comInputCustomWithholdingAmt" class="form-input" placeholder="空欄なら上の%で計算" style="font-size:0.8rem;">
+              </div>
+            </div>
+
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 4px; border-top: 1px dashed #c4b5fd;">
+              <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 700; color: #1e293b; cursor: pointer;">
+                <input type="checkbox" id="comInputSyncAccounting" checked style="width: 15px; height: 15px;">
+                支払確定時に財務会計へ自動仕訳を連動する
+              </label>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="font-size: 0.74rem; font-weight: 700; color: #475569;">支払口座:</span>
+                <select id="comInputPaymentAccountCode" class="form-input" style="font-size: 0.78rem; padding: 3px 8px; width: auto;">
+                  <option value="102">102 普通預金</option>
+                  <option value="101">101 現金</option>
+                  <option value="212">212 未払金（後日払）</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- 明細テーブル -->
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+            <h4 style="margin: 0; font-size: 0.9rem; font-weight: 800; color: #0f172a;">📊 報酬明細行</h4>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" id="btnComPickInvoices" class="btn btn-primary btn-xs"
+                style="background: #2563eb; border-color: #2563eb; padding: 5px 10px; font-weight: 700;">
+                📄 確定伝票（売上）から引用
+              </button>
+              <button type="button" id="btnComAddManualLine" class="btn btn-secondary btn-xs"
+                style="padding: 5px 10px; font-weight: 700; border-color: #c4b5fd; color: #6d28d9;">
+                ➕ 自由入力行を追加
+              </button>
+            </div>
+          </div>
+
+          <div style="overflow-x: auto; border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 12px;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 0.8rem;">
+              <thead style="background: #f8fafc; border-bottom: 1px solid #cbd5e1;">
+                <tr>
+                  <th style="padding: 7px 6px; text-align: left; width: 122px;">引用元/番号/日付</th>
+                  <th style="padding: 7px 6px; text-align: left;">顧客・案件内容</th>
+                  <th style="padding: 7px 6px; text-align: right; width: 96px;">売上基準額</th>
+                  <th style="padding: 7px 6px; text-align: left; width: 88px;">計算方法</th>
+                  <th style="padding: 7px 6px; text-align: left; width: 102px;">料率% / 固定額</th>
+                  <th style="padding: 7px 6px; text-align: right; width: 108px;">報酬額</th>
+                  <th style="padding: 7px 4px; width: 34px;"></th>
+                </tr>
+              </thead>
+              <tbody id="comLinesTableBody"></tbody>
+            </table>
+          </div>
+
+          <!-- 集計サマリー＆備考＆仕訳プレビュー -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; margin-bottom: 10px;">
+            <div>
+              <label style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:4px;">備考・特記事項（支払通知書に表示）</label>
+              <textarea id="comInputNotes" class="form-input" rows="4" placeholder="お振込予定日や算定根拠の補足など..." style="font-size:0.8rem;"></textarea>
+            </div>
+            <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; font-size: 0.82rem;">
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:#475569;">報酬小計（税抜）</span>
+                <strong id="comSumExTax">¥0</strong>
+              </div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:#475569;">消費税額等</span>
+                <strong id="comSumTax">¥0</strong>
+              </div>
+              <div style="display:flex; justify-content:space-between; padding-top:4px; border-top:1px solid #cbd5e1; margin-bottom:4px;">
+                <span style="font-weight:700;">税込報酬合計</span>
+                <strong id="comSumGross">¥0</strong>
+              </div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:6px; color:#b91c1c;">
+                <span>源泉徴収税額</span>
+                <strong id="comSumWithholding">¥0</strong>
+              </div>
+              <div style="display:flex; justify-content:space-between; padding:8px 10px; background:#1e3a8a; color:#ffffff; border-radius:6px; font-size:0.95rem;">
+                <span style="font-weight:700;">差引お支払額</span>
+                <strong id="comSumNetPay">¥0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+            <div style="font-size:0.75rem; font-weight:800; color:#334155; margin-bottom:6px;">📒 財務会計 自動仕訳プレビュー</div>
+            <div id="comJournalPreviewBox"></div>
+          </div>
+        </div>
+
+        <!-- 右：A4支払通知書 リアルタイムプレビュー -->
+        <div style="background: #cbd5e1; border-radius: 12px; padding: 14px; border: 1px solid #94a3b8;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; color:#1e293b; font-size:0.82rem; font-weight:800;">
+            <span>📄 支払通知書 リアルタイムプレビュー</span>
+            <button type="button" class="btn btn-primary btn-xs" onclick="window.printCommissionStatement && window.printCommissionStatement()" style="background:#1e3a8a; border-color:#1e3a8a;">🖨️ 別ウィンドウでA4印刷</button>
+          </div>
+          <div id="comLivePreviewSheet" style="background: #ffffff; box-shadow: 0 4px 14px rgba(15,23,42,0.18); border-radius: 4px; overflow: hidden;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 外部営業担当マスタ管理モーダル -->
+  <div class="modal-overlay" id="commissionAgentModal" style="z-index: 10085;">
+    <div class="modal-content" style="width: 94vw; max-width: 960px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;">
+      <div class="modal-header" style="padding: 12px 18px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
+        <h3 style="margin: 0; font-size: 1rem; font-weight: 800;">👥 外部営業担当マスタ管理</h3>
+        <button type="button" class="modal-close" id="btnCloseComAgentModal" aria-label="閉じる">✕</button>
+      </div>
+      <div style="padding: 16px 18px; overflow-y: auto; display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 16px;">
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <span style="font-size:0.85rem; font-weight:800;">登録済み担当者一覧</span>
+            <button type="button" id="btnComAgentReset" class="btn btn-secondary btn-xs">+ 新規登録モード</button>
+          </div>
+          <div id="comAgentListBody" style="max-height: 460px; overflow-y: auto;"></div>
+        </div>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px;">
+          <h4 id="comAgentFormModeTitle" style="margin: 0 0 10px 0; font-size: 0.92rem; font-weight: 800; color: #1e3a8a;">新規 外部営業担当を登録</h4>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:8px;">
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">氏名 *</label>
+              <input type="text" id="comAgentName" class="form-input" placeholder="例：佐藤 健" style="font-size:0.84rem;">
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">屋号・会社名</label>
+              <input type="text" id="comAgentCompany" class="form-input" placeholder="例：〇〇セールス合同会社" style="font-size:0.84rem;">
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:8px; margin-bottom:8px;">
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">個人/法人区分</label>
+              <select id="comAgentType" class="form-input" style="font-size:0.82rem;">
+                <option value="individual">個人（事業主/フリー）</option>
+                <option value="corporate">法人</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">標準料率 (%)</label>
+              <input type="number" id="comAgentDefaultRate" class="form-input" value="10" step="0.1" style="font-size:0.82rem;">
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">標準固定額 (円)</label>
+              <input type="number" id="comAgentDefaultFixed" class="form-input" value="10000" step="500" style="font-size:0.82rem;">
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:8px;">
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">既定の消費税区分</label>
+              <select id="comAgentTaxMode" class="form-input" style="font-size:0.82rem;">
+                <option value="exclusive_10">外税 10%</option>
+                <option value="inclusive_10">内税 10%</option>
+                <option value="exempt">対象外</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">既定の費用科目</label>
+              <select id="comAgentAccountCode" class="form-input" style="font-size:0.82rem;">
+                <option value="619">619 外注費</option>
+                <option value="611">611 支払手数料</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns: 1.4fr 1fr 0.7fr; gap:8px; margin-bottom:8px;">
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">既定の源泉徴収方式</label>
+              <select id="comAgentWhMode" class="form-input" style="font-size:0.8rem;">
+                <option value="diplomat_120k">外交員（12万控除後 10.21%）</option>
+                <option value="rate_1021">通常（10.21%）</option>
+                <option value="none">源泉徴収なし</option>
+                <option value="custom">カスタム率</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">源泉基準</label>
+              <select id="comAgentWhBasis" class="form-input" style="font-size:0.8rem;">
+                <option value="ex_tax">税抜本体</option>
+                <option value="in_tax">税込総額</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">カスタム%</label>
+              <input type="number" id="comAgentWhRate" class="form-input" value="10.21" step="0.01" style="font-size:0.8rem;">
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:8px;">
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">インボイス区分</label>
+              <select id="comAgentInvoiceType" class="form-input" style="font-size:0.82rem;">
+                <option value="none">T番号なし（免税等）</option>
+                <option value="qualified">適格事業者</option>
+                <option value="transitional">経過措置80%</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:0.74rem; font-weight:700;">登録番号（T番号）</label>
+              <input type="text" id="comAgentInvoiceNum" class="form-input" placeholder="T1234567890123" style="font-size:0.82rem;">
+            </div>
+          </div>
+          <div style="margin-bottom:8px;">
+            <label style="display:block; font-size:0.74rem; font-weight:700;">振込先口座情報</label>
+            <input type="text" id="comAgentBankInfo" class="form-input" placeholder="〇〇銀行 〇〇支店 普通 1234567 名義：〇〇" style="font-size:0.82rem;">
+          </div>
+          <div style="margin-bottom:12px;">
+            <label style="display:block; font-size:0.74rem; font-weight:700;">メモ（契約条件など）</label>
+            <input type="text" id="comAgentNote" class="form-input" style="font-size:0.82rem;">
+          </div>
+          <button type="button" id="btnComAgentSave" class="btn btn-primary" style="width:100%; font-weight:700;">💾 担当者を保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 確定売上伝票 引用ピッカーモーダル -->
+  <div class="modal-overlay" id="commissionInvoicePickerModal" style="z-index: 10090;">
+    <div class="modal-content" style="width: 94vw; max-width: 980px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;">
+      <div class="modal-header" style="padding: 12px 18px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
+        <div>
+          <h3 style="margin: 0; font-size: 1rem; font-weight: 800;">📄 確定売上伝票からマージン対象を引用</h3>
+          <span style="font-size:0.76rem; color:#64748b;">確定発行済みの納品・請求書のみ表示されます（他明細で既に引用済みの伝票には警告が出ます）</span>
+        </div>
+        <button type="button" class="modal-close" id="btnCloseComPickerModal" aria-label="閉じる">✕</button>
+      </div>
+      <div style="padding: 12px 18px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          <input type="month" id="comPickerMonthFilter" class="form-input" style="font-size:0.82rem; padding:5px 8px; width:145px;">
+          <input type="search" id="comPickerSearchInput" class="form-input" placeholder="顧客名・伝票番号・商品名で絞り込み..." style="font-size:0.82rem; padding:5px 10px; width:240px;">
+        </div>
+        <div id="comPickerSelectedCount" style="font-size:0.85rem; font-weight:800; color:#1d4ed8;">0 件選択中</div>
+      </div>
+      <div style="flex: 1; overflow-y: auto; padding: 0;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.82rem;">
+          <thead style="position: sticky; top: 0; background: #f1f5f9; border-bottom: 1px solid #cbd5e1; z-index: 1;">
+            <tr>
+              <th style="padding: 8px; width: 42px; text-align: center;">選択</th>
+              <th style="padding: 8px; text-align: left; width: 140px;">伝票番号 / 発行日</th>
+              <th style="padding: 8px; text-align: left;">得意先・エンドユーザー</th>
+              <th style="padding: 8px; text-align: left;">件名・商品概要</th>
+              <th style="padding: 8px; text-align: right; width: 120px;">税抜売上金額</th>
+            </tr>
+          </thead>
+          <tbody id="comPickerTableBody"></tbody>
+        </table>
+      </div>
+      <div class="modal-footer" style="padding: 12px 18px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <label style="font-size:0.78rem; font-weight:700; display:inline-flex; align-items:center; gap:4px;">
+            料率(%): <input type="number" id="comPickerApplyRate" class="form-input" value="10" step="0.1" style="width:70px; font-size:0.82rem; padding:4px 6px;">
+          </label>
+          <button type="button" id="btnComPickerApplyRate" class="btn btn-primary btn-sm" style="font-weight:700;">＋ 選択伝票を定率(%)で追加</button>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <label style="font-size:0.78rem; font-weight:700; display:inline-flex; align-items:center; gap:4px;">
+            1件固定(円): <input type="number" id="comPickerApplyFixed" class="form-input" value="10000" step="500" style="width:92px; font-size:0.82rem; padding:4px 6px;">
+          </label>
+          <button type="button" id="btnComPickerApplyFixed" class="btn btn-secondary btn-sm" style="font-weight:700; border-color:#7c3aed; color:#6d28d9;">＋ 選択伝票を定額(円)で追加</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 出勤簿 印刷・PDFプレビューモーダル（A4縦帳票） -->
   <div class="modal-overlay" id="attendanceSheetModal">
     <div class="modal-card"
@@ -7298,493 +7749,6 @@
                 </thead>
                 <tbody>
                   <tr style="border-bottom: 1px solid #cbd5e1; font-weight: 600; text-align: right;">
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetHealthInsurance">9,970</td>
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetWelfarePension">18,300</td>
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetWelfarePensionFund"></td>
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetNursingInsurance">1,590
-                    </td>
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetEmploymentInsurance">1,100
-                    </td>
-                    <td
-                      style="padding: 5px 8px; border-right: 1px solid #cbd5e1; background: #f8fafc; font-weight: 800; color: #e11d48;"
-                      id="pSheetTotalSocialInsurance">30,960</td>
-                    <td style="padding: 5px 8px; background: #f8fafc; font-weight: 800;" id="pSheetTaxableIncome">
-                      186,841</td>
-                  </tr>
-                </tbody>
-                <thead>
-                  <tr style="background: #e0f2fe; color: #0369a1; border-bottom: 1px solid #93c5fd;">
-                    <th style="padding: 5px; border-right: 1px solid #bae6fd; background: #bae6fd;">所得税</th>
-                    <th style="padding: 5px; border-right: 1px solid #bae6fd;">住民税</th>
-                    <th style="padding: 5px; border-right: 1px solid #bae6fd; background: #e2e8f0; color: #334155;">税額合計
-                    </th>
-                    <th style="padding: 5px; border-right: 1px solid #bae6fd;">共済費</th>
-                    <th style="padding: 5px; border-right: 1px solid #bae6fd; background: #f8fafc;"></th>
-                    <th style="padding: 5px; border-right: 1px solid #bae6fd; background: #f8fafc;"></th>
-                    <th style="padding: 5px; background: #e11d48; color: #ffffff;">総控除額</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr style="font-weight: 600; text-align: right;">
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1; font-weight: 800; color: #0284c7;"
-                      id="pSheetIncomeTax">3,340</td>
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetResidentTax"></td>
-                    <td
-                      style="padding: 5px 8px; border-right: 1px solid #cbd5e1; background: #f8fafc; font-weight: 700;"
-                      id="pSheetTotalTax">3,340</td>
-                    <td style="padding: 5px 8px; border-right: 1px solid #cbd5e1;" id="pSheetMutualAid"></td>
-                    <td style="background: #f8fafc;"></td>
-                    <td style="background: #f8fafc;"></td>
-                    <td
-                      style="padding: 5px 8px; background: #ffe4e6; font-weight: 900; color: #e11d48; font-size: 0.95rem;"
-                      id="pSheetTotalDeductions">34,300</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- 5. 最下部 合計ブロック -->
-          <div
-            style="border: 2px solid #0284c7; border-radius: 4px; overflow: hidden; display: flex; background: #f8fafc;">
-            <div
-              style="width: 44px; background: #0284c7; color: #ffffff; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 0.9rem; letter-spacing: 4px; writing-mode: vertical-rl;">
-              合計</div>
-            <div
-              style="flex: 1; display: grid; grid-template-columns: 1fr 1fr 1.4fr; align-items: center; padding: 8px 16px; text-align: center;">
-              <div>
-                <span style="font-size: 0.75rem; color: #64748b; font-weight: 700;">総支給額</span>
-                <div style="font-size: 1.15rem; font-weight: 900; color: #0f172a; margin-top: 2px;"
-                  id="pSheetBottomGross">217,801</div>
-              </div>
-              <div style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; padding: 0 10px;">
-                <span style="font-size: 0.75rem; color: #64748b; font-weight: 700;">総控除額</span>
-                <div style="font-size: 1.15rem; font-weight: 900; color: #e11d48; margin-top: 2px;"
-                  id="pSheetBottomDeductions">34,300</div>
-              </div>
-              <div
-                style="background: #e0f2fe; padding: 6px 14px; border-radius: 4px; margin-left: 10px; text-align: right;">
-                <span style="font-size: 0.8rem; color: #0369a1; font-weight: 800;">差引支給額</span>
-                <div style="font-size: 1.45rem; font-weight: 900; color: #0284c7; margin-top: 1px;"
-                  id="pSheetBottomNetPay">183,501</div>
-              </div>
-            </div>
-          </div>
-
-        </article>
-
-      </div>
-
-      <!-- モーダルフッター（印刷時は非表示） -->
-      <div class="modal-footer no-print"
-        style="padding: 10px 20px; background: #ffffff; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; align-items: center;">
-        <button type="button" class="btn btn-secondary btn-sm" id="btnClosePayrollSheetModal2">閉じる</button>
-      </div>
-
-    </div>
-  </div>
-
-  <!-- 財務会計 任意期間カレンダー指定ポップアップモーダル -->
-  <div class="modal-overlay" id="accDateRangeModal" style="z-index: 99999;"
-    onclick="if(event.target === this) window.closeAccDateRangeModal && window.closeAccDateRangeModal()">
-    <div class="modal-card"
-      style="max-width: 520px; width: 95%; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.4); border: 1px solid #cbd5e1; padding: 0;"
-      onclick="event.stopPropagation()">
-
-      <div class="modal-header"
-        style="padding: 14px 20px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
-        <h3
-          style="margin: 0; font-size: 1.05rem; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;">
-          📅 集計対象期間の設定（カレンダー指定）
-        </h3>
-        <button type="button" class="modal-close"
-          onclick="window.closeAccDateRangeModal && window.closeAccDateRangeModal()"
-          style="font-size: 1.25rem; border: none; background: none; cursor: pointer; color: #64748b;">✕</button>
-      </div>
-
-      <div class="modal-body" style="padding: 20px 22px;">
-
-        <!-- ワンタッチプリセットボタン -->
-        <div style="margin-bottom: 14px;">
-          <span style="font-size: 0.775rem; font-weight: 700; color: #475569; display: block; margin-bottom: 6px;">
-            クイック期間選択（ワンクリック）:
-          </span>
-          <div style="display: flex; flex-wrap: wrap; gap: 6px;" id="accModalPresetBtns">
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('thisMonth')">今月</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('lastMonth')">先月</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('last3Months')">直近3ヶ月</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('last6Months')">直近6ヶ月</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('last12Months')">直近1年</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('thisYear')">今期</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('lastYear')">前期</button>
-            <button type="button" class="btn btn-secondary btn-xs"
-              onclick="window.setAccDateRangeModalPreset &amp;&amp; window.setAccDateRangeModalPreset('all')">全期間</button>
-          </div>
-          <div style="margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <label for="modalAccQuickMonth"
-              style="font-size: 0.75rem; font-weight: 700; color: #475569; white-space: nowrap;">
-              単月クイック（1年前まで）:
-            </label>
-            <select id="modalAccQuickMonth" class="form-select"
-              style="width: auto; min-width: 170px; padding: 4px 8px; font-size: 0.8rem; font-weight: 700; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px;">
-              <option value="">月を選んで1日〜末日セット...</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- 始める月・終わる月 ＆ 詳しい日付指定 -->
-        <div
-          style="background: #f1f5f9; border-radius: 8px; padding: 14px 16px; border: 1px solid #e2e8f0; margin-bottom: 14px;">
-          <div style="display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: start;">
-            <div>
-              <label for="modalAccMonthStart"
-                style="display: block; font-size: 0.775rem; font-weight: 700; color: #334155; margin-bottom: 4px;">
-                始める月（デフォルト: 1日）
-              </label>
-              <select id="modalAccMonthStart" class="form-select"
-                style="width: 100%; padding: 7px 10px; font-size: 0.875rem; font-weight: 700; background: #fff; border: 1.5px solid #94a3b8; border-radius: 6px; box-sizing: border-box; cursor: pointer; margin-bottom: 8px;">
-              </select>
-              <label for="modalAccDateStart"
-                style="display: block; font-size: 0.725rem; font-weight: 600; color: #64748b; margin-bottom: 3px;">
-                詳しい開始日（必要あれば変更）
-              </label>
-              <input type="date" id="modalAccDateStart" class="form-input"
-                style="width: 100%; padding: 7px 10px; font-size: 0.875rem; font-weight: 700; background: #fff; border: 1.5px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; cursor: pointer;">
-            </div>
-            <div style="font-size: 1.2rem; font-weight: 700; color: #64748b; padding-top: 26px;">
-              〜
-            </div>
-            <div>
-              <label for="modalAccMonthEnd"
-                style="display: block; font-size: 0.775rem; font-weight: 700; color: #334155; margin-bottom: 4px;">
-                終わる月（デフォルト: 末日）
-              </label>
-              <select id="modalAccMonthEnd" class="form-select"
-                style="width: 100%; padding: 7px 10px; font-size: 0.875rem; font-weight: 700; background: #fff; border: 1.5px solid #94a3b8; border-radius: 6px; box-sizing: border-box; cursor: pointer; margin-bottom: 8px;">
-              </select>
-              <label for="modalAccDateEnd"
-                style="display: block; font-size: 0.725rem; font-weight: 600; color: #64748b; margin-bottom: 3px;">
-                詳しい終了日（必要あれば変更）
-              </label>
-              <input type="date" id="modalAccDateEnd" class="form-input"
-                style="width: 100%; padding: 7px 10px; font-size: 0.875rem; font-weight: 700; background: #fff; border: 1.5px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; cursor: pointer;">
-            </div>
-          </div>
-
-          <!-- 選択期間サマリープレビュー -->
-          <div id="modalAccDateRangePreview"
-            style="margin-top: 12px; font-size: 0.825rem; font-weight: 800; color: #0369a1; text-align: center; background: #e0f2fe; padding: 7px 12px; border-radius: 6px; border: 1px solid #bae6fd;">
-            選択中: 2026/09/01 〜 2026/09/30
-          </div>
-        </div>
-
-        <p style="font-size: 0.75rem; color: #64748b; margin: 0; line-height: 1.5;">
-          ※期間を適用すると、「損益ダッシュボード」「売上入金消込」「経費一覧」「仕訳帳」の4画面すべてが上記期間の集計結果に瞬時に切り替わります。
-        </p>
-
-      </div>
-
-      <div class="modal-footer"
-        style="padding: 12px 20px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 8px;">
-        <button type="button" class="btn btn-secondary btn-sm"
-          onclick="window.closeAccDateRangeModal && window.closeAccDateRangeModal()">キャンセル</button>
-        <button type="button" class="btn btn-primary btn-sm" id="btnConfirmAccDateRange"
-          onclick="window.confirmAccDateRangeFromModal && window.confirmAccDateRangeFromModal()"
-          style="font-weight: 700; padding: 6px 18px; background: #0284c7; border-color: #0284c7;">
-          ✓ この期間で集計する
-        </button>
-      </div>
-
-    </div>
-  </div>
-
-  <!-- 音声入力モーダル -->
-  <div id="voiceInputModal" class="voice-modal-overlay"
-    style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 99999; align-items: center; justify-content: center;"
-    onclick="window.closeVoiceModal && window.closeVoiceModal()">
-    <div
-      style="background: #ffffff; border-radius: 12px; padding: 24px; width: 90%; max-width: 420px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); text-align: center;"
-      onclick="event.stopPropagation()">
-      <h3 style="margin-top: 0; font-size: 1.1rem; color: #1e293b;">🎙️ 音声を聞き取っています...</h3>
-      <div id="voiceInterimText"
-        style="min-height: 80px; max-height: 140px; overflow-y: auto; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 12px; margin: 16px 0; font-size: 0.95rem; color: #334155; text-align: left;">
-        話しかけてください（例: 「奥村塗料宛にDP-5000を1個、26万円で請求書」）
-      </div>
-      <div style="display: flex; gap: 12px; justify-content: center;">
-        <button type="button" id="btnCancelVoice"
-          style="padding: 10px 20px; border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; color: #64748b; font-weight: bold; cursor: pointer;"
-          onclick="window.closeVoiceModal && window.closeVoiceModal()">
-          🚫 中止
-        </button>
-        <button type="button" id="btnCompleteVoice"
-          style="padding: 10px 20px; border-radius: 6px; border: none; background: #0284c7; color: #ffffff; font-weight: bold; cursor: pointer;"
-          onclick="window.completeVoiceInput && window.completeVoiceInput()">
-          ✅ 完了して入力
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 経費精算書（立替金精算申請書）モーダル -->
-  <div class="modal-overlay" id="expenseSettlementModal"
-    style="display: none; position: fixed; inset: 0; z-index: 99999; background: rgba(15, 23, 42, 0.7); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); align-items: center; justify-content: center; padding: 16px; box-sizing: border-box;">
-    <div class="modal-card"
-      style="max-width: 900px; width: 95%; max-height: 92vh; display: flex; flex-direction: column; padding: 0; background: #f1f5f9; border-radius: 12px; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.4); border: 1px solid #cbd5e1; position: relative;">
-
-      <!-- モーダルヘッダー（印刷時は非表示） -->
-      <div class="modal-header no-print"
-        style="padding: 14px 20px; background: #ffffff; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <span
-            style="font-size: 1.1rem; font-weight: 800; color: #1e293b; display: flex; align-items: center; gap: 6px;">
-            🖨️ 経費精算書（立替金精算申請書）発行
-          </span>
-          <span class="badge"
-            style="background: #e0f2fe; color: #0284c7; font-size: 0.75rem; font-weight: 700;">A4帳票出力</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button type="button" class="btn btn-primary btn-sm" id="btnPrintExpenseSettlement"
-            style="display: flex; align-items: center; gap: 6px; font-weight: 700; background: #0284c7; border-color: #0284c7;">
-            🖨️ 印刷 / PDF保存
-          </button>
-          <button type="button" class="btn btn-success btn-sm" id="btnMarkExpensesSettled"
-            style="display: flex; align-items: center; gap: 6px; font-weight: 700; background: #059669; border-color: #059669;">
-            ✓ 一覧を一括精算済みにする
-          </button>
-          <button type="button" class="modal-close" id="btnCloseExpenseSettlementModal"
-            onclick="if(window.closeExpenseSettlementModal){window.closeExpenseSettlementModal();}else{var m=document.getElementById('expenseSettlementModal');if(m){m.classList.remove('active');m.style.display='none';document.body.style.overflow='';}}"
-            style="font-size: 1.25rem; border: none; background: none; cursor: pointer; color: #64748b;">✕</button>
-        </div>
-      </div>
-
-      <!-- モーダル設定コントロールバー（印刷時は非表示） -->
-      <div class="no-print"
-        style="padding: 10px 20px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 0.8rem;">
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span style="font-weight: 700; color: #475569;">👤 申請者:</span>
-          <select id="settlementModalClaimant" class="form-input"
-            style="padding: 4px 8px; font-size: 0.825rem; font-weight: 700; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff;">
-            <option value="小林俊介">小林俊介</option>
-            <option value="宮崎真輔">宮崎真輔</option>
-            <option value="会社立替/その他">会社立替/その他</option>
-            <option value="all">全員（一覧）</option>
-          </select>
-        </div>
-
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span style="font-weight: 700; color: #475569;">📅 精算対象期間:</span>
-          <input type="date" id="settlementModalPeriodStart" class="form-input"
-            style="padding: 4px 8px; font-size: 0.8rem; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff;">
-          <span style="color: #94a3b8;">〜</span>
-          <input type="date" id="settlementModalPeriodEnd" class="form-input"
-            style="padding: 4px 8px; font-size: 0.8rem; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff;">
-        </div>
-
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <label
-            style="display: flex; align-items: center; gap: 4px; cursor: pointer; font-weight: 600; color: #334155;">
-            <input type="checkbox" id="settlementModalUnsettledOnly" checked style="cursor: pointer;">
-            未精算分のみ対象
-          </label>
-        </div>
-
-        <button type="button" class="btn btn-secondary btn-xs" id="btnApplySettlementFilter"
-          style="padding: 4px 10px; font-size: 0.75rem;">再集計</button>
-      </div>
-
-      <!-- モーダル本体（スクロール領域：A4プレビュー用紙を表示） -->
-      <div class="modal-body"
-        style="padding: 24px 20px; overflow-y: auto; flex: 1; display: flex; justify-content: center; background: #cbd5e1;">
-
-        <!-- A4印刷用紙コンテナ -->
-        <article class="settlement-a4-sheet" id="expenseSettlementSheetPrintArea"
-          style="background: #ffffff; width: 100%; max-width: 800px; min-height: 1050px; padding: 36px 40px; box-sizing: border-box; box-shadow: 0 4px 16px rgba(0,0,0,0.1); border-radius: 4px; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Hiragino Sans', 'Noto Sans JP', sans-serif;">
-
-          <!-- 帳票ヘッダー -->
-          <div
-            style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; border-bottom: 2px solid #0f172a; padding-bottom: 12px;">
-            <div>
-              <div style="font-size: 0.85rem; font-weight: 700; color: #475569; letter-spacing: 1px;">株式会社アルバワークス</div>
-              <h1 style="font-size: 1.6rem; font-weight: 900; margin: 4px 0 0 0; color: #0f172a; letter-spacing: 2px;">
-                経費立替精算書</h1>
-              <div style="font-size: 0.75rem; color: #64748b; margin-top: 2px;">EXPENSE CLAIM &amp; REIMBURSEMENT SHEET
-              </div>
-            </div>
-
-            <!-- 印鑑枠（3枠: 承認 / 審査 / 担当） -->
-            <div
-              style="display: flex; border: 1px solid #94a3b8; border-radius: 4px; overflow: hidden; background: #fff; text-align: center;">
-              <div style="width: 60px; border-right: 1px solid #94a3b8;">
-                <div
-                  style="background: #f1f5f9; font-size: 0.65rem; font-weight: 700; padding: 2px 0; color: #475569; border-bottom: 1px solid #94a3b8;">
-                  承認</div>
-                <div style="height: 54px;"></div>
-              </div>
-              <div style="width: 60px; border-right: 1px solid #94a3b8;">
-                <div
-                  style="background: #f1f5f9; font-size: 0.65rem; font-weight: 700; padding: 2px 0; color: #475569; border-bottom: 1px solid #94a3b8;">
-                  審査</div>
-                <div style="height: 54px;"></div>
-              </div>
-              <div style="width: 60px;">
-                <div
-                  style="background: #f1f5f9; font-size: 0.65rem; font-weight: 700; padding: 2px 0; color: #475569; border-bottom: 1px solid #94a3b8;">
-                  担当</div>
-                <div style="height: 54px;"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- 申請情報・対象期間・氏名欄 -->
-          <div
-            style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; font-size: 0.85rem;">
-            <div style="border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 14px; background: #f8fafc;">
-              <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-                <span style="color: #64748b; font-size: 0.75rem;">申請日:</span>
-                <span style="font-weight: 700;" id="settlementSheetApplyDate">2026年09月29日</span>
-              </div>
-              <div style="display: flex; justify-content: space-between;">
-                <span style="color: #64748b; font-size: 0.75rem;">精算対象期間:</span>
-                <span style="font-weight: 700;" id="settlementSheetPeriod">2026/09/01 〜 2026/09/30</span>
-              </div>
-            </div>
-
-            <div
-              style="border: 1px solid #0284c7; border-radius: 6px; padding: 10px 14px; background: #f0f9ff; display: flex; align-items: center; justify-content: space-between;">
-              <div>
-                <span style="color: #0369a1; font-size: 0.75rem; font-weight: 700; display: block;">立替者（精算対象社員）</span>
-                <span style="font-size: 1.25rem; font-weight: 900; color: #0c4a6e;" id="settlementSheetClaimantName">小林
-                  俊介</span>
-              </div>
-              <div
-                style="width: 44px; height: 44px; border: 1px dashed #0284c7; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.7rem; color: #0284c7;">
-                印
-              </div>
-            </div>
-          </div>
-
-          <!-- 精算合計サマリーバナー -->
-          <div
-            style="background: linear-gradient(135deg, #0f172a, #1e293b); color: #ffffff; border-radius: 8px; padding: 14px 20px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <span style="font-size: 0.75rem; color: #94a3b8; font-weight: 600;">精算対象件数: <span
-                  id="settlementSheetItemCount" style="color: #fff; font-weight: 800;">0</span> 件</span>
-              <div style="font-size: 0.8rem; color: #cbd5e1; margin-top: 2px;">
-                10%対象: <span id="settlementSheetTax10Subtotal">¥0</span> / 8%軽減: <span
-                  id="settlementSheetTax8Subtotal">¥0</span>
-              </div>
-            </div>
-            <div style="text-align: right;">
-              <span style="font-size: 0.75rem; color: #38bdf8; font-weight: 700; display: block;">差引精算金（振込・支払総額）</span>
-              <div style="font-size: 1.8rem; font-weight: 900; color: #38bdf8; line-height: 1.1;"
-                id="settlementSheetGrandTotal">¥0</div>
-            </div>
-          </div>
-
-          <!-- 明細テーブル -->
-          <table class="settlement-print-table"
-            style="width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-bottom: 20px;">
-            <thead>
-              <tr style="background: #f1f5f9; border-top: 1px solid #cbd5e1; border-bottom: 2px solid #0f172a;">
-                <th style="padding: 6px 4px; text-align: center; width: 30px;">No.</th>
-                <th style="padding: 6px 6px; text-align: left; width: 75px;">日付</th>
-                <th style="padding: 6px 6px; text-align: left; width: 85px;">勘定科目</th>
-                <th style="padding: 6px 6px; text-align: left;">支払先 / 店舗</th>
-                <th style="padding: 6px 6px; text-align: left;">内容 / 摘要</th>
-                <th style="padding: 6px 4px; text-align: center; width: 45px;">税率</th>
-                <th style="padding: 6px 6px; text-align: right; width: 85px;">金額(税込)</th>
-                <th style="padding: 6px 4px; text-align: center; width: 60px;">精算状況</th>
-              </tr>
-            </thead>
-            <tbody id="settlementSheetTableBody">
-              <!-- JSで動的出力 -->
-            </tbody>
-          </table>
-
-          <!-- 備考・注意事項欄 -->
-          <div
-            style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; font-size: 0.725rem; color: #475569; background: #f8fafc;">
-            <div style="font-weight: 700; margin-bottom: 4px; color: #1e293b;">【精算にあたっての注意事項・受領確認】</div>
-            <p style="margin: 0 0 2px 0;">・上記記載の立替費用につき、領収書・レシート原本（または電帳法準拠のスキャン画像）を確認の上、精算を申請・承認します。</p>
-            <p style="margin: 0;">・精算金額は、所定の振込日または給与支払日にあわせて立替者名義の指定口座へ振り込みます。</p>
-          </div>
-
-        </article>
-
-      </div>
-
-      <!-- モーダルフッター（印刷時は非表示） -->
-      <div class="modal-footer no-print"
-        style="padding: 10px 20px; background: #ffffff; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
-        <span style="font-size: 0.75rem; color: #64748b;">※「印刷 / PDF保存」をクリックすると、上記A4精算書のみが綺麗に印刷・PDF保存されます。</span>
-        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseExpenseSettlementModal2"
-          onclick="if(window.closeExpenseSettlementModal){window.closeExpenseSettlementModal();}else{var m=document.getElementById('expenseSettlementModal');if(m){m.classList.remove('active');m.style.display='none';document.body.style.overflow='';}}">閉じる</button>
-      </div>
-
-    </div>
-  </div>
-
-  <!-- 社員立替経費 一括精算＆財務会計連動モーダル -->
-  <div class="modal-overlay" id="employeeExpenseBatchSettlementModal"
-    style="display: none; position: fixed; inset: 0; z-index: 99999; background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); align-items: center; justify-content: center; padding: 16px; box-sizing: border-box;">
-    <div class="modal-card"
-      style="max-width: 680px; width: 95%; max-height: 90vh; display: flex; flex-direction: column; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.4); border: 1px solid #cbd5e1;">
-
-      <!-- ヘッダー -->
-      <div
-        style="padding: 16px 20px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <span style="font-size: 1.3rem;">💴</span>
-          <div>
-            <h3 style="margin: 0; font-size: 1.05rem; font-weight: 800; color: #1e293b;">社員立替経費の一括精算（財務会計連動）</h3>
-            <p style="margin: 2px 0 0 0; font-size: 0.75rem; color: #64748b;">対象社員の未精算経費を一括で精算済みにし、財務会計へ出金仕訳を自動発行します</p>
-          </div>
-        </div>
-        <button type="button" class="modal-close"
-          onclick="window.closeEmployeeExpenseBatchSettlementModal && window.closeEmployeeExpenseBatchSettlementModal()"
-          style="font-size: 1.25rem; border: none; background: none; cursor: pointer; color: #64748b;">✕</button>
-      </div>
-
-      <!-- ボディ -->
-      <div style="padding: 20px; overflow-y: auto; flex: 1;">
-        <form id="formEmployeeBatchSettlement"
-          onsubmit="event.preventDefault(); window.executeEmployeeExpenseBatchSettlement && window.executeEmployeeExpenseBatchSettlement();">
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px;">
-            <div>
-              <label class="form-label" style="font-size: 0.8rem; font-weight: 700; color: #334155;">👤 精算対象社員 <span
-                  style="color: var(--danger);">*</span></label>
-              <select id="batchSettleEmployeeSelect" class="form-select"
-                onchange="window.updateBatchSettlementEmployeePreview && window.updateBatchSettlementEmployeePreview()"
-                style="font-size: 0.875rem; font-weight: 700; padding: 6px 10px; border-radius: 6px; border: 1.5px solid #cbd5e1; background: #fff; width: 100%;">
-                <!-- JSで動的生成 -->
-              </select>
-            </div>
-            <div>
-              <label class="form-label" style="font-size: 0.8rem; font-weight: 700; color: #334155;">📅 支払日 (精算振込日)
-                <span style="color: var(--danger);">*</span></label>
-              <input type="date" id="batchSettlePaymentDate" class="form-input" required
-                style="font-size: 0.875rem; font-weight: 700; padding: 6px 10px; border-radius: 6px; border: 1.5px solid #cbd5e1; background: #fff; width: 100%;">
-            </div>
-          </div>
-
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px;">
-            <div>
-              <label class="form-label" style="font-size: 0.8rem; font-weight: 700; color: #334155;">🏦 出金元口座 (貸方科目)
-                <span style="color: var(--danger);">*</span></label>
-              <select id="batchSettleCreditAccount" class="form-select"
-                onchange="window.updateBatchSettlementEmployeePreview && window.updateBatchSettlementEmployeePreview()"
-                style="font-size: 0.875rem; font-weight: 700; padding: 6px 10px; border-radius: 6px; border: 1.5px solid #cbd5e1; background: #fff; width: 100%;">
-                <option value="102" selected>102 普通預金（銀行振込）</option>
-                <option value="101">101 現金（手渡し精算）</option>
-              </select>
-            <div>
             <div>
               <label class="form-label" style="font-size: 0.8rem; font-weight: 700; color: #334155;">📋 消込対象科目
                 (借方科目)</label>
@@ -8885,7 +8849,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261214_mold_tax_nonrefundable"></script>
+  <script src="js/app.bundle.js?v=20261216_sales_commission"></script>
 </body>
 
 </html>

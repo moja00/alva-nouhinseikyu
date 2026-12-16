@@ -1561,7 +1561,8 @@ export function calculateConsumptionTaxDetails({
     reconciliation: '入金消込手数料',
     reconcile: '入金消込手数料',
     manual: '振替伝票',
-    payroll: '給与仕訳'
+    payroll: '給与仕訳',
+    commission: '営業マージン'
   };
 
   const rows = [];

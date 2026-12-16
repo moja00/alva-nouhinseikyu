@@ -36,7 +36,11 @@ const KEYS = {
   DELETED_ITEM_IDS: 'billcraft_deleted_item_ids',
   DELETED_INVENTORY_IDS: 'billcraft_deleted_inventory_ids',
   TRASH_HISTORY: 'quickdoc_trash_history',
-  DELETED_SERIALS: 'billcraft_deleted_serials'
+  DELETED_SERIALS: 'billcraft_deleted_serials',
+  COMMISSION_AGENTS: 'billcraft_commission_agents',
+  COMMISSION_RECORDS: 'billcraft_commission_records',
+  DELETED_COMMISSION_AGENT_IDS: 'billcraft_deleted_commission_agent_ids',
+  DELETED_COMMISSION_RECORD_IDS: 'billcraft_deleted_commission_record_ids'
 };
 
 /**
@@ -4656,6 +4660,18 @@ async function syncAuxiliaryMastersWithServer(preFetched = null) {
     console.warn('Sync previous year income error:', prevErr);
   }
 
+  // 7-3. 外部営業担当マスタ・マージン明細の双方向同期
+  try {
+    await syncCommissionWithServer(
+      (hasPre && Array.isArray(preFetched.commissionAgents)) ? preFetched.commissionAgents : null,
+      (hasPre && Array.isArray(preFetched.commissionRecords)) ? preFetched.commissionRecords : null,
+      (hasPre && Array.isArray(preFetched.deletedCommissionAgentIds)) ? preFetched.deletedCommissionAgentIds : null,
+      (hasPre && Array.isArray(preFetched.deletedCommissionRecordIds)) ? preFetched.deletedCommissionRecordIds : null
+    );
+  } catch (comErr) {
+    console.warn('Sync commission data error:', comErr);
+  }
+
   // 9. アクティブ伝票（data/invoices/active_doc.json）の同期
   try {
     const hadLocalActiveDoc = !!localStorage.getItem(KEYS.ACTIVE_DOC);
@@ -5608,6 +5624,10 @@ export function buildFullBackupData() {
     payrollRecords: typeof getPayrollRecords === 'function' ? getPayrollRecords() : [],
     payrollSettings: typeof getPayrollSettings === 'function' ? getPayrollSettings() : {},
     previousYearIncome: typeof getPreviousYearIncome === 'function' ? getPreviousYearIncome() : {},
+    commissionAgents: typeof getCommissionAgents === 'function' ? getCommissionAgents() : [],
+    commissionRecords: typeof getCommissionRecords === 'function' ? getCommissionRecords() : [],
+    deletedCommissionAgentIds: typeof getDeletedCommissionAgentIds === 'function' ? Array.from(getDeletedCommissionAgentIds()) : [],
+    deletedCommissionRecordIds: typeof getDeletedCommissionRecordIds === 'function' ? Array.from(getDeletedCommissionRecordIds()) : [],
     trashHistory: typeof getTrashList === 'function' ? getTrashList() : [],
     deletedDocIds: typeof getDeletedDocIds === 'function' ? Array.from(getDeletedDocIds()) : [],
     deletedExpenseIds: typeof getDeletedExpenseIds === 'function' ? Array.from(getDeletedExpenseIds()) : [],
@@ -5677,6 +5697,8 @@ export function parseBackupPreview(jsonString) {
         expenses: Array.isArray(data.expenses) ? data.expenses.length : null,
         manualJournals: Array.isArray(data.manualJournals) ? data.manualJournals.length : null,
         payrollRecords: Array.isArray(data.payrollRecords) ? data.payrollRecords.length : null,
+        commissionAgents: Array.isArray(data.commissionAgents) ? data.commissionAgents.length : null,
+        commissionRecords: Array.isArray(data.commissionRecords) ? data.commissionRecords.length : null,
         attendance: Array.isArray(data.attendance) ? data.attendance.length : null
       }
     };
@@ -5800,6 +5822,18 @@ export function importDataFromJSON(jsonString) {
     }
     if (Array.isArray(data.deletedSerials)) {
       localStorageSetItemOnly(KEYS.DELETED_SERIALS, JSON.stringify(data.deletedSerials));
+    }
+    if (Array.isArray(data.commissionAgents)) {
+      localStorageSetItemOnly(KEYS.COMMISSION_AGENTS, JSON.stringify(data.commissionAgents));
+    }
+    if (Array.isArray(data.commissionRecords)) {
+      localStorageSetItemOnly(KEYS.COMMISSION_RECORDS, JSON.stringify(data.commissionRecords));
+    }
+    if (Array.isArray(data.deletedCommissionAgentIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_AGENT_IDS, JSON.stringify(data.deletedCommissionAgentIds));
+    }
+    if (Array.isArray(data.deletedCommissionRecordIds)) {
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_RECORD_IDS, JSON.stringify(data.deletedCommissionRecordIds));
     }
     if (data.appPreferences && typeof data.appPreferences === 'object') {
       if (typeof data.appPreferences.exportBankInfoEn === 'string') {
@@ -7082,6 +7116,293 @@ export function deletePayrollRecord(targetMonthOrId) {
 }
 
 // ==========================================================================
+// 外部営業担当マスタ ＆ マージン支払明細 データ管理・同期
+// ==========================================================================
+
+export function getDeletedCommissionAgentIds() {
+  try {
+    const raw = localStorage.getItem(KEYS.DELETED_COMMISSION_AGENT_IDS);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+export function recordDeletedCommissionAgentId(id) {
+  if (!id) return;
+  try {
+    const set = getDeletedCommissionAgentIds();
+    set.add(String(id).trim());
+    localStorageSetItemOnly(KEYS.DELETED_COMMISSION_AGENT_IDS, JSON.stringify(Array.from(set).slice(-300)));
+  } catch (e) { }
+}
+
+export function getDeletedCommissionRecordIds() {
+  try {
+    const raw = localStorage.getItem(KEYS.DELETED_COMMISSION_RECORD_IDS);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+export function recordDeletedCommissionRecordId(id) {
+  if (!id) return;
+  try {
+    const set = getDeletedCommissionRecordIds();
+    set.add(String(id).trim());
+    localStorageSetItemOnly(KEYS.DELETED_COMMISSION_RECORD_IDS, JSON.stringify(Array.from(set).slice(-500)));
+  } catch (e) { }
+}
+
+export async function fetchServerCommissionAgents() {
+  try {
+    const res = await apiFetch('commission/agents', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+export async function saveServerCommissionAgents(agents, deletedIds = null) {
+  try {
+    const delArr = Array.isArray(deletedIds) ? deletedIds : Array.from(getDeletedCommissionAgentIds());
+    const res = await apiFetch('commission/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agents: Array.isArray(agents) ? agents : [], deletedIds: delArr })
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+export async function fetchServerCommissionRecords() {
+  try {
+    const res = await apiFetch('commission/records', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+export async function saveServerCommissionRecords(records, deletedIds = null) {
+  try {
+    const delArr = Array.isArray(deletedIds) ? deletedIds : Array.from(getDeletedCommissionRecordIds());
+    const res = await apiFetch('commission/records', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records: Array.isArray(records) ? records : [], deletedIds: delArr })
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+export function getCommissionAgents() {
+  try {
+    const raw = localStorage.getItem(KEYS.COMMISSION_AGENTS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const deleted = getDeletedCommissionAgentIds();
+    return Array.isArray(parsed) ? parsed.filter(a => a && a.id && !deleted.has(String(a.id))) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+export function getCommissionAgentById(id) {
+  if (!id) return null;
+  return getCommissionAgents().find(a => a.id === id) || null;
+}
+
+export function saveCommissionAgent(agent) {
+  try {
+    if (!agent || !agent.name) return null;
+    const list = getCommissionAgents();
+    const nowIso = new Date().toISOString();
+    const id = agent.id || `cag_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    const idx = list.findIndex(a => a.id === id);
+    const toSave = {
+      ...agent,
+      id,
+      createdAt: (idx >= 0 && list[idx].createdAt) ? list[idx].createdAt : (agent.createdAt || nowIso),
+      updatedAt: nowIso
+    };
+    if (idx >= 0) {
+      list[idx] = toSave;
+    } else {
+      list.unshift(toSave);
+    }
+    localStorageSetItemAndSync(KEYS.COMMISSION_AGENTS, JSON.stringify(list));
+    saveServerCommissionAgents(list).catch(() => { });
+    return toSave;
+  } catch (e) {
+    console.error('Failed to save commission agent:', e);
+    return null;
+  }
+}
+
+export function deleteCommissionAgent(id) {
+  try {
+    if (!id) return false;
+    recordDeletedCommissionAgentId(id);
+    const list = getCommissionAgents().filter(a => a.id !== id);
+    localStorageSetItemAndSync(KEYS.COMMISSION_AGENTS, JSON.stringify(list));
+    deleteServerEntity('commission_agents', id).catch(() => { });
+    saveServerCommissionAgents(list, Array.from(getDeletedCommissionAgentIds())).catch(() => { });
+    return true;
+  } catch (e) {
+    console.error('Failed to delete commission agent:', e);
+    return false;
+  }
+}
+
+export function getCommissionRecords() {
+  try {
+    const raw = localStorage.getItem(KEYS.COMMISSION_RECORDS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const deleted = getDeletedCommissionRecordIds();
+    const list = Array.isArray(parsed) ? parsed.filter(r => r && r.id && !deleted.has(String(r.id))) : [];
+    return list.sort((a, b) => {
+      const pA = String(a.paymentDate || a.targetMonth || '');
+      const pB = String(b.paymentDate || b.targetMonth || '');
+      if (pB !== pA) return pB.localeCompare(pA);
+      return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+    });
+  } catch (e) {
+    return [];
+  }
+}
+
+export function getCommissionRecordById(id) {
+  if (!id) return null;
+  return getCommissionRecords().find(r => r.id === id) || null;
+}
+
+export function saveCommissionRecord(record) {
+  try {
+    if (!record) return null;
+    const list = getCommissionRecords();
+    const nowIso = new Date().toISOString();
+    const id = record.id || `com_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    const idx = list.findIndex(r => r.id === id);
+    const toSave = {
+      ...record,
+      id,
+      createdAt: (idx >= 0 && list[idx].createdAt) ? list[idx].createdAt : (record.createdAt || nowIso),
+      updatedAt: nowIso
+    };
+    if (idx >= 0) {
+      list[idx] = toSave;
+    } else {
+      list.unshift(toSave);
+    }
+    localStorageSetItemAndSync(KEYS.COMMISSION_RECORDS, JSON.stringify(list));
+    saveServerCommissionRecords(list).catch(() => { });
+    return toSave;
+  } catch (e) {
+    console.error('Failed to save commission record:', e);
+    return null;
+  }
+}
+
+export function deleteCommissionRecord(id) {
+  try {
+    if (!id) return false;
+    recordDeletedCommissionRecordId(id);
+    const list = getCommissionRecords().filter(r => r.id !== id);
+    localStorageSetItemAndSync(KEYS.COMMISSION_RECORDS, JSON.stringify(list));
+    deleteServerEntity('commission_records', id).catch(() => { });
+    saveServerCommissionRecords(list, Array.from(getDeletedCommissionRecordIds())).catch(() => { });
+    return true;
+  } catch (e) {
+    console.error('Failed to delete commission record:', e);
+    return false;
+  }
+}
+
+function mergeTimestampedCollection(serverList, localList, deletedSet) {
+  const map = new Map();
+  let needsUpload = false;
+  const serverIds = new Set();
+
+  (Array.isArray(serverList) ? serverList : []).forEach(item => {
+    if (!item || !item.id) return;
+    const id = String(item.id).trim();
+    if (deletedSet.has(id)) return;
+    serverIds.add(id);
+    map.set(id, item);
+  });
+
+  (Array.isArray(localList) ? localList : []).forEach(loc => {
+    if (!loc || !loc.id) return;
+    const id = String(loc.id).trim();
+    if (deletedSet.has(id)) return;
+    const srv = map.get(id);
+    if (!srv) {
+      map.set(id, loc);
+      needsUpload = true;
+    } else {
+      const sMs = srv.updatedAt ? new Date(srv.updatedAt).getTime() : 0;
+      const lMs = loc.updatedAt ? new Date(loc.updatedAt).getTime() : 0;
+      if (lMs > sMs) {
+        map.set(id, loc);
+        needsUpload = true;
+      }
+    }
+  });
+
+  return { list: Array.from(map.values()), needsUpload };
+}
+
+export async function syncCommissionWithServer(preAgents = null, preRecords = null, preDelAgentIds = null, preDelRecordIds = null) {
+  try {
+    // 1. 営業担当者マスタ
+    const serverAgents = Array.isArray(preAgents) ? preAgents : await fetchServerCommissionAgents();
+    const delAgents = getDeletedCommissionAgentIds();
+    if (Array.isArray(preDelAgentIds)) {
+      preDelAgentIds.forEach(id => id && delAgents.add(String(id).trim()));
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_AGENT_IDS, JSON.stringify(Array.from(delAgents).slice(-300)));
+    }
+    if (Array.isArray(serverAgents)) {
+      const localAgents = getCommissionAgents();
+      const mergedA = mergeTimestampedCollection(serverAgents, localAgents, delAgents);
+      localStorageSetItemOnly(KEYS.COMMISSION_AGENTS, JSON.stringify(mergedA.list));
+      if (mergedA.needsUpload) {
+        saveServerCommissionAgents(mergedA.list, Array.from(delAgents)).catch(() => { });
+      }
+      console.log(`[営業担当同期完了] 全 ${mergedA.list.length} 件を双方向同期しました`);
+    }
+
+    // 2. マージン支払明細
+    const serverRecords = Array.isArray(preRecords) ? preRecords : await fetchServerCommissionRecords();
+    const delRecords = getDeletedCommissionRecordIds();
+    if (Array.isArray(preDelRecordIds)) {
+      preDelRecordIds.forEach(id => id && delRecords.add(String(id).trim()));
+      localStorageSetItemOnly(KEYS.DELETED_COMMISSION_RECORD_IDS, JSON.stringify(Array.from(delRecords).slice(-500)));
+    }
+    if (Array.isArray(serverRecords)) {
+      const localRecords = getCommissionRecords();
+      const mergedR = mergeTimestampedCollection(serverRecords, localRecords, delRecords);
+      mergedR.list.sort((a, b) => String(b.paymentDate || b.targetMonth || '').localeCompare(String(a.paymentDate || a.targetMonth || '')));
+      localStorageSetItemOnly(KEYS.COMMISSION_RECORDS, JSON.stringify(mergedR.list));
+      if (mergedR.needsUpload) {
+        saveServerCommissionRecords(mergedR.list, Array.from(delRecords)).catch(() => { });
+      }
+      console.log(`[マージン明細同期完了] 全 ${mergedR.list.length} 件を双方向同期しました`);
+    }
+  } catch (err) {
+    console.warn('syncCommissionWithServer error:', err);
+  }
+}
+
+// ==========================================================================
 // 財務会計（複式簿記・振替伝票・期首残高）データ永続化
 // ==========================================================================
 
@@ -7274,7 +7595,7 @@ export function saveManualJournal(journal) {
     const list = getManualJournals();
     // 同一 sourceId の給与仕訳・ロット仕訳が既に存在する場合は既存IDを引き継いで上書き更新（二重計上防止）
     let resolvedId = journal.id;
-    if (!resolvedId && journal.sourceId && (journal.sourceType === 'payroll' || journal.sourceType === 'inventory_lot')) {
+    if (!resolvedId && journal.sourceId && (journal.sourceType === 'payroll' || journal.sourceType === 'inventory_lot' || journal.sourceType === 'commission')) {
       const dupExisting = list.find(j => j && j.sourceType === journal.sourceType && String(j.sourceId || '') === String(journal.sourceId));
       if (dupExisting && dupExisting.id) {
         resolvedId = dupExisting.id;
@@ -7421,7 +7742,11 @@ export async function pushAllLocalDataToServer() {
     fiscalSettings: getFiscalSettings(),
     lockedMonths: getLockedMonths(),
     itemCategories: getItemCategoryList(),
-    nonStockCategories: getNonStockCategories()
+    nonStockCategories: getNonStockCategories(),
+    commissionAgents: getCommissionAgents(),
+    commissionRecords: getCommissionRecords(),
+    deletedCommissionAgentIds: Array.from(getDeletedCommissionAgentIds()),
+    deletedCommissionRecordIds: Array.from(getDeletedCommissionRecordIds())
   };
 
   try {
@@ -7613,6 +7938,8 @@ export async function pullAllServerDataToLocal(force = false) {
         Array.isArray(data.payrollRecords) ||
         data.payrollSettings !== undefined ||
         data.previousYearIncome !== undefined ||
+        Array.isArray(data.commissionAgents) ||
+        Array.isArray(data.commissionRecords) ||
         'activeDoc' in data
       );
       if (hasAuxInPull) {
@@ -10957,6 +11284,15 @@ if (typeof window !== 'undefined') {
   window.parseBackupPreview = parseBackupPreview;
   window.importDataFromJSON = importDataFromJSON;
   window.restoreAllDataToServer = restoreAllDataToServer;
+  window.getCommissionAgents = getCommissionAgents;
+  window.getCommissionAgentById = getCommissionAgentById;
+  window.saveCommissionAgent = saveCommissionAgent;
+  window.deleteCommissionAgent = deleteCommissionAgent;
+  window.getCommissionRecords = getCommissionRecords;
+  window.getCommissionRecordById = getCommissionRecordById;
+  window.saveCommissionRecord = saveCommissionRecord;
+  window.deleteCommissionRecord = deleteCommissionRecord;
+  window.syncCommissionWithServer = syncCommissionWithServer;
   window.restoreAttendanceFromBackup = function () {
     const backup = localStorage.getItem(KEYS.ATTENDANCE + '_backup');
     if (backup && backup !== '[]') {
