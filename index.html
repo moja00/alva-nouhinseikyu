@@ -372,7 +372,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-commission-dp5000-20k</span>
         </div>
       </div>
 
@@ -6030,7 +6030,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-dp5000-20k</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -6273,7 +6273,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">共有ドライブ（フォルダ・PDF共有）</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-dp5000-20k</span>
           </div>
           <span class="view-screen-subtitle">Mac ⇄ Windows 間でPDF入りフォルダを丸ごと共有・ブラウザ内プレビュー・文字化け防止ZIP一括ダウンロード</span>
         </div>
@@ -6973,7 +6973,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">外部営業マージン明細・支払管理</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-dp5000-20k</span>
           </div>
           <span class="view-screen-subtitle">外部営業担当への紹介手数料・報酬計算（確定伝票引用/自由入力）・消費税/源泉徴収設定・A4支払通知書印刷＆財務会計連動</span>
         </div>
@@ -7278,11 +7278,11 @@
             </div>
             <div>
               <label style="display:block; font-size:0.74rem; font-weight:700;">標準料率 (%)</label>
-              <input type="number" id="comAgentDefaultRate" class="form-input" value="10" step="0.1" style="font-size:0.82rem;">
+              <input type="number" id="comAgentDefaultRate" class="form-input" value="7" step="0.1" style="font-size:0.82rem;">
             </div>
             <div>
-              <label style="display:block; font-size:0.74rem; font-weight:700;">標準固定額 (円)</label>
-              <input type="number" id="comAgentDefaultFixed" class="form-input" value="10000" step="500" style="font-size:0.82rem;">
+              <label style="display:block; font-size:0.74rem; font-weight:700;">DP-5000固定額 (円)</label>
+              <input type="number" id="comAgentDefaultFixed" class="form-input" value="20000" step="500" style="font-size:0.82rem;">
             </div>
           </div>
           <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:8px;">
@@ -7369,9 +7369,9 @@
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 4px 10px;">
           <span style="font-size:0.74rem; font-weight:800; color:#3730a3;">選択中を一括設定:</span>
-          <input type="number" id="comPickerApplyRate" class="form-input" value="10" step="0.1" style="width:62px; font-size:0.8rem; padding:3px 6px; text-align:right;">
+          <input type="number" id="comPickerApplyRate" class="form-input" value="7" step="0.1" style="width:62px; font-size:0.8rem; padding:3px 6px; text-align:right;">
           <button type="button" id="btnComPickerBulkRate" class="btn btn-secondary btn-xs" style="font-weight:700; color:#1d4ed8; border-color:#93c5fd;">% に統一</button>
-          <input type="number" id="comPickerApplyFixed" class="form-input" value="10000" step="500" style="width:84px; font-size:0.8rem; padding:3px 6px; text-align:right;">
+          <input type="number" id="comPickerApplyFixed" class="form-input" value="20000" step="500" style="width:84px; font-size:0.8rem; padding:3px 6px; text-align:right;">
           <button type="button" id="btnComPickerBulkFixed" class="btn btn-secondary btn-xs" style="font-weight:700; color:#6d28d9; border-color:#c4b5fd;">円定額に統一</button>
         </div>
       </div>
@@ -8852,7 +8852,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261216_commission_no_tax"></script>
+  <script src="js/app.bundle.js?v=20261216_commission_dp5000_20k"></script>
 </body>
 
 </html>

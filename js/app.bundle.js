@@ -48628,6 +48628,9 @@ const COMMISSION_PAYMENT_ACCOUNTS = {
   '212': '未払金'
 };
 
+const COMMISSION_DEFAULT_RATE = 7;
+const COMMISSION_DEFAULT_FIXED_DP5000 = 20000;
+
 let commissionInitialized = false;
 let currentCommissionRecord = null;
 let editingAgentId = null;
@@ -48864,8 +48867,8 @@ function createEmptyCommissionRecord() {
     withholdingBasis: 'ex_tax',
     withholdingRate: 10.21,
     customWithholdingAmount: '',
-    defaultRate: 10,
-    defaultFixedAmount: 10000,
+    defaultRate: COMMISSION_DEFAULT_RATE,
+    defaultFixedAmount: COMMISSION_DEFAULT_FIXED_DP5000,
     notes: '',
     journalId: '',
     lines: []
@@ -48897,8 +48900,8 @@ function applyAgentDefaultsToRecord(agent) {
   currentCommissionRecord.invoiceType = agent.invoiceType || (agent.invoiceNumber ? 'qualified' : 'none');
   currentCommissionRecord.invoiceNumber = agent.invoiceNumber || '';
   currentCommissionRecord.accountCode = agent.defaultAccountCode || '619';
-  currentCommissionRecord.defaultRate = agent.defaultRate !== undefined ? Number(agent.defaultRate) : 10;
-  currentCommissionRecord.defaultFixedAmount = agent.defaultFixedAmount !== undefined ? Number(agent.defaultFixedAmount) : 10000;
+  currentCommissionRecord.defaultRate = agent.defaultRate !== undefined ? Number(agent.defaultRate) : COMMISSION_DEFAULT_RATE;
+  currentCommissionRecord.defaultFixedAmount = agent.defaultFixedAmount !== undefined ? Number(agent.defaultFixedAmount) : COMMISSION_DEFAULT_FIXED_DP5000;
 }
 
 function writeRecordToForm(rec) {
@@ -49561,8 +49564,8 @@ function resetAgentModalForm() {
   setVal('comAgentName', '');
   setVal('comAgentCompany', '');
   setVal('comAgentType', 'individual');
-  setVal('comAgentDefaultRate', '10');
-  setVal('comAgentDefaultFixed', '10000');
+  setVal('comAgentDefaultRate', String(COMMISSION_DEFAULT_RATE));
+  setVal('comAgentDefaultFixed', String(COMMISSION_DEFAULT_FIXED_DP5000));
   setVal('comAgentTaxMode', 'exempt');
   setVal('comAgentWhMode', 'diplomat_120k');
   setVal('comAgentWhBasis', 'ex_tax');
@@ -49584,8 +49587,8 @@ function loadAgentIntoModalForm(agentId) {
   setVal('comAgentName', agent.name || '');
   setVal('comAgentCompany', agent.companyName || '');
   setVal('comAgentType', agent.type || 'individual');
-  setVal('comAgentDefaultRate', agent.defaultRate !== undefined ? agent.defaultRate : 10);
-  setVal('comAgentDefaultFixed', agent.defaultFixedAmount !== undefined ? agent.defaultFixedAmount : 10000);
+  setVal('comAgentDefaultRate', agent.defaultRate !== undefined ? agent.defaultRate : COMMISSION_DEFAULT_RATE);
+  setVal('comAgentDefaultFixed', agent.defaultFixedAmount !== undefined ? agent.defaultFixedAmount : COMMISSION_DEFAULT_FIXED_DP5000);
   setVal('comAgentTaxMode', agent.taxMode || 'exempt');
   setVal('comAgentWhMode', agent.withholdingMode || 'none');
   setVal('comAgentWhBasis', agent.withholdingBasis || 'ex_tax');
@@ -49612,8 +49615,8 @@ function handleSaveCommissionAgent() {
     name,
     companyName: getVal('comAgentCompany').trim(),
     type: getVal('comAgentType', 'individual'),
-    defaultRate: Number(getVal('comAgentDefaultRate', '10')) || 0,
-    defaultFixedAmount: Math.round(Number(getVal('comAgentDefaultFixed', '0')) || 0),
+    defaultRate: Number(getVal('comAgentDefaultRate', String(COMMISSION_DEFAULT_RATE))) || 0,
+    defaultFixedAmount: Math.round(Number(getVal('comAgentDefaultFixed', String(COMMISSION_DEFAULT_FIXED_DP5000))) || 0),
     taxMode: getVal('comAgentTaxMode', 'exempt'),
     withholdingMode: getVal('comAgentWhMode', 'none'),
     withholdingBasis: getVal('comAgentWhBasis', 'ex_tax'),
@@ -49729,8 +49732,69 @@ function updatePickerSelectionSummary() {
   if (countEl) countEl.textContent = `${count} 件選択中`;
   if (totalEl) totalEl.textContent = `支給合計見込: ${comFmtYen(total)}`;
 }
+function isDp5000CommissionTarget(itemOrName, salesBase = null) {
+  if (!itemOrName) return false;
+  if (salesBase !== null && salesBase !== undefined && Number(salesBase) <= 0) {
+    return false;
+  }
+  const isObj = typeof itemOrName === 'object';
+  const name = isObj ? String(itemOrName.name || itemOrName.itemName || '') : String(itemOrName);
+  const sku = isObj ? String(itemOrName.sku || '') : '';
+  const combinedRaw = `${sku} ${name}`;
+  if (!combinedRaw.trim()) return false;
 
-function initPickerLineStates(defaultRate = 10, defaultFixed = 10000) {
+  const norm = combinedRaw
+    .normalize('NFKC')
+    .replace(/[\u2212\u2010-\u2015\u30fc\uff0d]/g, '-')
+    .toLowerCase();
+
+  if (typeof window.isOptionOrSubPartItem === 'function' && window.isOptionOrSubPartItem(itemOrName)) {
+    return false;
+  }
+  if (/オプション|option|延長|バッテリー|電池|充電器|チャージャー|スプレッダー|dp-?ms|dp-?ac|dp-?eg|hic-?025|アクセサリー|部品|パーツ|値引|割引|相殺|調整|修理|オーバーホール|点検|メンテナンス|工賃|送料|手数料|金型|クランプ|3点引き|３点引き/i.test(norm)) {
+    return false;
+  }
+
+  if (typeof window.classifyDpStockGroupKey === 'function') {
+    const grp = window.classifyDpStockGroupKey(itemOrName);
+    if (grp === 'grp_dp5000_bundle' || grp === 'grp_dp5000_body') {
+      return true;
+    }
+    if (grp && grp.startsWith('grp_dp5000_bat')) {
+      return false;
+    }
+  }
+
+  return /dp-?5000/.test(norm);
+}
+function resolveDefaultCommissionRuleForItem(item, salesBase, defRate = COMMISSION_DEFAULT_RATE, defFixed = COMMISSION_DEFAULT_FIXED_DP5000) {
+  const rate = Number(defRate);
+  const resolvedRate = !isNaN(rate) ? rate : COMMISSION_DEFAULT_RATE;
+  const fixed = Math.round(Number(defFixed));
+  const resolvedFixed = !isNaN(fixed) && fixed > 0 ? fixed : COMMISSION_DEFAULT_FIXED_DP5000;
+
+  if (isDp5000CommissionTarget(item, salesBase)) {
+    const qtyCount = Math.max(1, Math.round(Number(item && item.quantity) || 1));
+    return {
+      isDp5000: true,
+      calcType: 'fixed',
+      ratePct: resolvedRate,
+      fixedAmount: resolvedFixed * qtyCount,
+      unitFixedAmount: resolvedFixed,
+      qtyCount
+    };
+  }
+  return {
+    isDp5000: false,
+    calcType: 'rate',
+    ratePct: resolvedRate,
+    fixedAmount: resolvedFixed,
+    unitFixedAmount: resolvedFixed,
+    qtyCount: 1
+  };
+}
+
+function initPickerLineStates(defaultRate = COMMISSION_DEFAULT_RATE, defaultFixed = COMMISSION_DEFAULT_FIXED_DP5000) {
   invoicePickerLineMap = new Map();
   invoicePickerOrderedKeys = [];
   const docs = getConfirmedSalesInvoicesForPicker();
@@ -49741,6 +49805,7 @@ function initPickerLineStates(defaultRate = 10, defaultFixed = 10000) {
       const totals = doc.totals || {};
       const salesBase = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
       const key = `${doc.id}__0`;
+      const rule = resolveDefaultCommissionRuleForItem({ name: doc.title || '' }, salesBase, defaultRate, defaultFixed);
       invoicePickerLineMap.set(key, {
         key,
         docId: doc.id,
@@ -49756,9 +49821,12 @@ function initPickerLineStates(defaultRate = 10, defaultFixed = 10000) {
         unitPrice: salesBase,
         itemNotes: '',
         salesBase,
-        calcType: 'rate',
-        ratePct: defaultRate,
-        fixedAmount: defaultFixed,
+        isDp5000: rule.isDp5000,
+        unitFixedAmount: rule.unitFixedAmount,
+        qtyCount: rule.qtyCount,
+        calcType: rule.calcType,
+        ratePct: rule.ratePct,
+        fixedAmount: rule.fixedAmount,
         checked: false
       });
       invoicePickerOrderedKeys.push(key);
@@ -49772,6 +49840,7 @@ function initPickerLineStates(defaultRate = 10, defaultFixed = 10000) {
         ? Math.round(Number(it.amount) || 0)
         : Math.round(qty * unitPrice);
       const key = `${doc.id}__${idx}`;
+      const rule = resolveDefaultCommissionRuleForItem({ ...it, quantity: qty }, salesBase, defaultRate, defaultFixed);
       invoicePickerLineMap.set(key, {
         key,
         docId: doc.id,
@@ -49787,9 +49856,12 @@ function initPickerLineStates(defaultRate = 10, defaultFixed = 10000) {
         unitPrice,
         itemNotes: it.notes || it.note || it.remarks || '',
         salesBase,
-        calcType: 'rate',
-        ratePct: defaultRate,
-        fixedAmount: defaultFixed,
+        isDp5000: rule.isDp5000,
+        unitFixedAmount: rule.unitFixedAmount,
+        qtyCount: rule.qtyCount,
+        calcType: rule.calcType,
+        ratePct: rule.ratePct,
+        fixedAmount: rule.fixedAmount,
         checked: false
       });
       invoicePickerOrderedKeys.push(key);
@@ -49806,8 +49878,8 @@ function openCommissionInvoicePicker() {
   const agent = currentCommissionRecord?.agentId && typeof window.getCommissionAgentById === 'function'
     ? window.getCommissionAgentById(currentCommissionRecord.agentId)
     : null;
-  const defRate = agent ? Number(agent.defaultRate ?? 10) : Number(currentCommissionRecord?.defaultRate ?? 10);
-  const defFixed = agent ? Number(agent.defaultFixedAmount ?? 10000) : Number(currentCommissionRecord?.defaultFixedAmount ?? 10000);
+  const defRate = agent ? Number(agent.defaultRate ?? COMMISSION_DEFAULT_RATE) : Number(currentCommissionRecord?.defaultRate ?? COMMISSION_DEFAULT_RATE);
+  const defFixed = agent ? Number(agent.defaultFixedAmount ?? COMMISSION_DEFAULT_FIXED_DP5000) : Number(currentCommissionRecord?.defaultFixedAmount ?? COMMISSION_DEFAULT_FIXED_DP5000);
   if (rateEl) rateEl.value = defRate;
   if (fixedEl) fixedEl.value = defFixed;
 
@@ -49923,6 +49995,7 @@ function renderCommissionInvoicePickerList() {
               <span style="font-size:10.5px; font-weight:700; color:#64748b; background:#f1f5f9; padding:1px 5px; border-radius:4px;">#${lineOrder + 1}</span>
               <span style="font-weight:700; color:#0f172a;">${comEscape(item.itemName)}</span>
               <span style="font-size:11px; color:#475569;">(${comEscape(item.quantity)}${comEscape(item.unit)} × ${comFmtYen(item.unitPrice)})</span>
+              ${item.isDp5000 ? `<span style="font-size:10px; font-weight:700; padding:1px 5px; border-radius:4px; background:#f5f3ff; color:#6d28d9; border:1px solid #ddd6fe;">DP-5000 定額${comFmtYen(item.unitFixedAmount)}${item.qtyCount > 1 ? `×${item.qtyCount}` : ''}</span>` : ''}
             </div>
             ${item.itemNotes ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">備考: ${comEscape(item.itemNotes)}</div>` : ''}
             ${warnHtml ? `<div style="margin-top:3px;">${warnHtml}</div>` : ''}
@@ -50023,7 +50096,8 @@ function applySelectedInvoicesToCommission() {
 function addManualCommissionLine() {
   if (!currentCommissionRecord) currentCommissionRecord = createEmptyCommissionRecord();
   if (!Array.isArray(currentCommissionRecord.lines)) currentCommissionRecord.lines = [];
-  const defaultFixed = Number(currentCommissionRecord.defaultFixedAmount) || 10000;
+  const defaultFixed = Number(currentCommissionRecord.defaultFixedAmount) || COMMISSION_DEFAULT_FIXED_DP5000;
+  const defaultRate = Number(currentCommissionRecord.defaultRate) || COMMISSION_DEFAULT_RATE;
   const newLine = {
     id: `cln_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
     sourceType: 'manual',
@@ -50034,7 +50108,7 @@ function addManualCommissionLine() {
     itemSummary: '営業活動・紹介報酬',
     salesBase: 0,
     calcType: 'fixed',
-    ratePct: Number(currentCommissionRecord.defaultRate) || 10,
+    ratePct: defaultRate,
     fixedAmount: defaultFixed,
     manualOverride: false,
     commissionAmount: defaultFixed
@@ -50380,6 +50454,8 @@ if (typeof window !== 'undefined') {
   window.calculateCommissionLineAmount = calculateCommissionLineAmount;
   window.calculateCommissionSummary = calculateCommissionSummary;
   window.buildCommissionJournalPayload = buildCommissionJournalPayload;
+  window.isDp5000CommissionTarget = isDp5000CommissionTarget;
+  window.resolveDefaultCommissionRuleForItem = resolveDefaultCommissionRuleForItem;
   window.printCommissionStatement = printCommissionStatement;
   window.closeCommissionAgentModal = closeCommissionAgentModal;
   window.closeCommissionInvoicePicker = closeCommissionInvoicePicker;
