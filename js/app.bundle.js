@@ -48631,7 +48631,8 @@ const COMMISSION_PAYMENT_ACCOUNTS = {
 let commissionInitialized = false;
 let currentCommissionRecord = null;
 let editingAgentId = null;
-let invoicePickerSelectedIds = new Set();
+let invoicePickerLineMap = new Map();
+let invoicePickerOrderedKeys = [];
 
 // --------------------------------------------------------------------------
 // ユーティリティ
@@ -48856,7 +48857,7 @@ function createEmptyCommissionRecord() {
     paymentAccountCode: '102',
     syncAccounting: true,
     status: 'draft',
-    taxMode: 'exclusive_10',
+    taxMode: 'exempt',
     invoiceType: 'none',
     invoiceNumber: '',
     withholdingMode: 'diplomat_120k',
@@ -48889,7 +48890,7 @@ function applyAgentDefaultsToRecord(agent) {
   currentCommissionRecord.agentName = agent.name || '';
   currentCommissionRecord.agentCompany = agent.companyName || '';
   currentCommissionRecord.agentBankInfo = agent.bankInfo || '';
-  currentCommissionRecord.taxMode = agent.taxMode || 'exclusive_10';
+  currentCommissionRecord.taxMode = agent.taxMode || 'exempt';
   currentCommissionRecord.withholdingMode = agent.withholdingMode || (agent.type === 'corporate' ? 'none' : 'diplomat_120k');
   currentCommissionRecord.withholdingBasis = agent.withholdingBasis || 'ex_tax';
   currentCommissionRecord.withholdingRate = agent.withholdingRate !== undefined ? Number(agent.withholdingRate) : 10.21;
@@ -49032,8 +49033,11 @@ function renderCommissionLinesTable() {
   tbody.innerHTML = lines.map((line, idx) => {
     const calcAmt = calculateCommissionLineAmount(line);
     const isRate = line.calcType !== 'fixed';
+    const lineTag = (line.docLineIndex !== undefined && line.docLineIndex !== null && line.docLineIndex !== '')
+      ? ` #${Number(line.docLineIndex) + 1}`
+      : '';
     const srcBadge = line.sourceType === 'invoice'
-      ? `<span style="display:inline-block; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">売上引用</span>`
+      ? `<span style="display:inline-block; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">売上引用${lineTag}</span>`
       : `<span style="display:inline-block; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#f3e8ff; color:#7e22ce; border:1px solid #d8b4fe;">自由入力</span>`;
 
     return `
@@ -49169,14 +49173,14 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
   const targetYmText = rec.targetMonth ? `${rec.targetMonth.replace('-', '年')}月度` : '';
 
   const taxLabelMap = {
+    exempt: '消費税なし（税抜支給）',
     exclusive_10: '消費税10%（外税）',
-    inclusive_10: '消費税10%（内税）',
-    exempt: '消費税対象外（非課税等）'
+    inclusive_10: '消費税10%（内税）'
   };
   const invLabelMap = {
     qualified: `適格請求書発行事業者 (${rec.invoiceNumber || 'T番号未記入'})`,
     transitional: '免税事業者等（インボイス経過措置80%控除）',
-    none: '適格登録番号なし'
+    none: 'インボイス無し'
   };
   const whLabelMap = {
     none: '源泉徴収なし',
@@ -49289,11 +49293,11 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
             <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.subtotalExTax)}</td>
           </tr>
           <tr>
-            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">消費税額等（10%）</td>
-            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.taxAmount)}</td>
+            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">${rec.taxMode === 'exempt' ? '消費税（対象外）' : '消費税額等（10%）'}</td>
+            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${rec.taxMode === 'exempt' ? '対象外 (¥0)' : comFmtYen(s.taxAmount)}</td>
           </tr>
           <tr>
-            <td style="padding:6px 10px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">税込報酬合計</td>
+            <td style="padding:6px 10px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">${rec.taxMode === 'exempt' ? '報酬小計' : '税込報酬合計'}</td>
             <td style="padding:6px 10px; background:#f1f5f9; text-align:right; font-weight:800; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.grossAmount)}</td>
           </tr>
           <tr>
@@ -49545,7 +49549,7 @@ function resetAgentModalForm() {
   setVal('comAgentType', 'individual');
   setVal('comAgentDefaultRate', '10');
   setVal('comAgentDefaultFixed', '10000');
-  setVal('comAgentTaxMode', 'exclusive_10');
+  setVal('comAgentTaxMode', 'exempt');
   setVal('comAgentWhMode', 'diplomat_120k');
   setVal('comAgentWhBasis', 'ex_tax');
   setVal('comAgentWhRate', '10.21');
@@ -49568,7 +49572,7 @@ function loadAgentIntoModalForm(agentId) {
   setVal('comAgentType', agent.type || 'individual');
   setVal('comAgentDefaultRate', agent.defaultRate !== undefined ? agent.defaultRate : 10);
   setVal('comAgentDefaultFixed', agent.defaultFixedAmount !== undefined ? agent.defaultFixedAmount : 10000);
-  setVal('comAgentTaxMode', agent.taxMode || 'exclusive_10');
+  setVal('comAgentTaxMode', agent.taxMode || 'exempt');
   setVal('comAgentWhMode', agent.withholdingMode || 'none');
   setVal('comAgentWhBasis', agent.withholdingBasis || 'ex_tax');
   setVal('comAgentWhRate', agent.withholdingRate !== undefined ? agent.withholdingRate : 10.21);
@@ -49596,7 +49600,7 @@ function handleSaveCommissionAgent() {
     type: getVal('comAgentType', 'individual'),
     defaultRate: Number(getVal('comAgentDefaultRate', '10')) || 0,
     defaultFixedAmount: Math.round(Number(getVal('comAgentDefaultFixed', '0')) || 0),
-    taxMode: getVal('comAgentTaxMode', 'exclusive_10'),
+    taxMode: getVal('comAgentTaxMode', 'exempt'),
     withholdingMode: getVal('comAgentWhMode', 'none'),
     withholdingBasis: getVal('comAgentWhBasis', 'ex_tax'),
     withholdingRate: Number(getVal('comAgentWhRate', '10.21')) || 0,
@@ -49632,14 +49636,14 @@ function renderCommissionAgentList() {
     container.innerHTML = `<div style="padding:20px; text-align:center; color:#64748b; font-size:0.85rem;">まだ外部営業担当が登録されていません。右側フォームから登録してください。</div>`;
     return;
   }
-  const taxText = { exclusive_10: '外税10%', inclusive_10: '内税10%', exempt: '対象外' };
+  const taxText = { exempt: '税抜支給(非課税)', exclusive_10: '外税10%', inclusive_10: '内税10%' };
   const whText = { none: '源泉なし', rate_1021: '10.21%', diplomat_120k: '12万控除10.21%', custom: 'カスタム' };
   container.innerHTML = agents.map(a => `
     <div style="border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:8px; background:${editingAgentId === a.id ? '#eff6ff' : '#ffffff'}; display:flex; justify-content:space-between; align-items:center; gap:8px;">
       <div style="min-width:0;">
         <div style="font-weight:800; color:#0f172a; font-size:0.9rem;">${comEscape(a.name)} ${a.companyName ? `<span style="font-weight:500; color:#64748b; font-size:0.8rem;">(${comEscape(a.companyName)})</span>` : ''}</div>
         <div style="font-size:0.75rem; color:#475569; margin-top:2px;">
-          料率: ${Number(a.defaultRate || 0)}% ／ 固定: ${comFmtYen(a.defaultFixedAmount || 0)} ／ ${taxText[a.taxMode] || '外税10%'} ／ ${whText[a.withholdingMode] || 'なし'}
+          料率: ${Number(a.defaultRate || 0)}% ／ 固定: ${comFmtYen(a.defaultFixedAmount || 0)} ／ ${taxText[a.taxMode] || '税抜支給'} ／ ${whText[a.withholdingMode] || 'なし'}
         </div>
       </div>
       <div style="display:flex; gap:4px; flex-shrink:0;">
@@ -49651,22 +49655,31 @@ function renderCommissionAgentList() {
 }
 
 // --------------------------------------------------------------------------
-// 確定売上伝票 引用ピッカーモーダル
+// 確定売上伝票 引用ピッカーモーダル（請求書明細ごとの定率・定額選択対応）
 // --------------------------------------------------------------------------
 function collectAlreadyUsedInvoiceMap(excludeRecordId = '') {
-  const usedMap = new Map();
+  const docUsedMap = new Map();
+  const lineUsedMap = new Map();
   const records = typeof window.getCommissionRecords === 'function' ? window.getCommissionRecords() : [];
   records.forEach(r => {
     if (!r || r.id === excludeRecordId) return;
     (Array.isArray(r.lines) ? r.lines : []).forEach(l => {
       if (l && l.sourceType === 'invoice' && l.docId) {
-        const arr = usedMap.get(l.docId) || [];
-        arr.push(`${r.docNumber || r.targetMonth} (${r.agentName || ''})`);
-        usedMap.set(l.docId, arr);
+        const tag = `${r.docNumber || r.targetMonth} (${r.agentName || ''})`;
+        if (l.docLineIndex !== undefined && l.docLineIndex !== null && l.docLineIndex !== '') {
+          const lk = `${l.docId}__${l.docLineIndex}`;
+          const arr = lineUsedMap.get(lk) || [];
+          arr.push(tag);
+          lineUsedMap.set(lk, arr);
+        } else {
+          const arr = docUsedMap.get(l.docId) || [];
+          arr.push(tag);
+          docUsedMap.set(l.docId, arr);
+        }
       }
     });
   });
-  return usedMap;
+  return { docUsedMap, lineUsedMap };
 }
 
 function getConfirmedSalesInvoicesForPicker() {
@@ -49680,20 +49693,111 @@ function getConfirmedSalesInvoicesForPicker() {
     .sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || '')));
 }
 
+function calcPickerItemCommission(item) {
+  if (!item) return 0;
+  if (item.calcType === 'fixed') {
+    return Math.round(Number(item.fixedAmount) || 0);
+  }
+  return Math.round((Number(item.salesBase) || 0) * ((Number(item.ratePct) || 0) / 100));
+}
+
+function updatePickerSelectionSummary() {
+  let count = 0;
+  let total = 0;
+  invoicePickerLineMap.forEach(item => {
+    if (item && item.checked) {
+      count++;
+      total += calcPickerItemCommission(item);
+    }
+  });
+  const countEl = document.getElementById('comPickerSelectedCount');
+  const totalEl = document.getElementById('comPickerSelectedTotal');
+  if (countEl) countEl.textContent = `${count} 件選択中`;
+  if (totalEl) totalEl.textContent = `支給合計見込: ${comFmtYen(total)}`;
+}
+
+function initPickerLineStates(defaultRate = 10, defaultFixed = 10000) {
+  invoicePickerLineMap = new Map();
+  invoicePickerOrderedKeys = [];
+  const docs = getConfirmedSalesInvoicesForPicker();
+
+  docs.forEach(doc => {
+    const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
+    if (itemsArr.length === 0) {
+      const totals = doc.totals || {};
+      const salesBase = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
+      const key = `${doc.id}__0`;
+      invoicePickerLineMap.set(key, {
+        key,
+        docId: doc.id,
+        docLineIndex: 0,
+        docNumber: doc.docNumber || '',
+        issueDate: doc.issueDate || '',
+        clientName: doc.clientName || '',
+        endUserName: doc.endUserName || '',
+        title: doc.title || '',
+        itemName: doc.title || '請求書一式',
+        quantity: 1,
+        unit: '式',
+        unitPrice: salesBase,
+        itemNotes: '',
+        salesBase,
+        calcType: 'rate',
+        ratePct: defaultRate,
+        fixedAmount: defaultFixed,
+        checked: false
+      });
+      invoicePickerOrderedKeys.push(key);
+      return;
+    }
+
+    itemsArr.forEach((it, idx) => {
+      const qty = Number(it.quantity !== undefined && it.quantity !== null && it.quantity !== '' ? it.quantity : 1);
+      const unitPrice = Number(it.unitPrice || 0);
+      const salesBase = (it.amount !== undefined && it.amount !== null && it.unitPrice === undefined)
+        ? Math.round(Number(it.amount) || 0)
+        : Math.round(qty * unitPrice);
+      const key = `${doc.id}__${idx}`;
+      invoicePickerLineMap.set(key, {
+        key,
+        docId: doc.id,
+        docLineIndex: idx,
+        docNumber: doc.docNumber || '',
+        issueDate: doc.issueDate || '',
+        clientName: doc.clientName || '',
+        endUserName: doc.endUserName || '',
+        title: doc.title || '',
+        itemName: it.name || `明細 ${idx + 1}`,
+        quantity: qty,
+        unit: it.unit || '',
+        unitPrice,
+        itemNotes: it.notes || it.note || it.remarks || '',
+        salesBase,
+        calcType: 'rate',
+        ratePct: defaultRate,
+        fixedAmount: defaultFixed,
+        checked: false
+      });
+      invoicePickerOrderedKeys.push(key);
+    });
+  });
+}
+
 function openCommissionInvoicePicker() {
   const modal = document.getElementById('commissionInvoicePickerModal');
   if (!modal) return;
-  invoicePickerSelectedIds = new Set();
 
-  // デフォルト料率・固定額を現在の担当者または明細設定からセット
   const rateEl = document.getElementById('comPickerApplyRate');
   const fixedEl = document.getElementById('comPickerApplyFixed');
   const agent = currentCommissionRecord?.agentId && typeof window.getCommissionAgentById === 'function'
     ? window.getCommissionAgentById(currentCommissionRecord.agentId)
     : null;
-  if (rateEl) rateEl.value = agent ? (agent.defaultRate ?? 10) : (currentCommissionRecord?.defaultRate ?? 10);
-  if (fixedEl) fixedEl.value = agent ? (agent.defaultFixedAmount ?? 10000) : (currentCommissionRecord?.defaultFixedAmount ?? 10000);
+  const defRate = agent ? Number(agent.defaultRate ?? 10) : Number(currentCommissionRecord?.defaultRate ?? 10);
+  const defFixed = agent ? Number(agent.defaultFixedAmount ?? 10000) : Number(currentCommissionRecord?.defaultFixedAmount ?? 10000);
+  if (rateEl) rateEl.value = defRate;
+  if (fixedEl) fixedEl.value = defFixed;
 
+  initPickerLineStates(defRate, defFixed);
   modal.classList.add('active');
   renderCommissionInvoicePickerList();
 }
@@ -49705,7 +49809,6 @@ function closeCommissionInvoicePicker() {
 
 function renderCommissionInvoicePickerList() {
   const tbody = document.getElementById('comPickerTableBody');
-  const countEl = document.getElementById('comPickerSelectedCount');
   if (!tbody) return;
 
   const monthFilter = (document.getElementById('comPickerMonthFilter')?.value || '').trim();
@@ -49718,121 +49821,189 @@ function renderCommissionInvoicePickerList() {
   if (query) {
     docs = docs.filter(d => {
       const itemsText = ((d.fullDoc && Array.isArray(d.fullDoc.items)) ? d.fullDoc.items : (d.items || []))
-        .map(it => it.name || '').join(' ').toLowerCase();
+        .map(it => `${it.name || ''} ${it.notes || ''}`).join(' ').toLowerCase();
       return String(d.docNumber || '').toLowerCase().includes(query) ||
         String(d.clientName || '').toLowerCase().includes(query) ||
+        String(d.endUserName || '').toLowerCase().includes(query) ||
         String(d.title || '').toLowerCase().includes(query) ||
         itemsText.includes(query);
     });
   }
 
-  const usedMap = collectAlreadyUsedInvoiceMap(currentCommissionRecord?.id || '');
-  const currentLineDocIds = new Set(
-    (currentCommissionRecord?.lines || []).map(l => l && l.docId).filter(Boolean)
-  );
+  const { docUsedMap, lineUsedMap } = collectAlreadyUsedInvoiceMap(currentCommissionRecord?.id || '');
+  const currentLineKeys = new Set();
+  const currentDocWholeIds = new Set();
+  (currentCommissionRecord?.lines || []).forEach(l => {
+    if (!l || !l.docId) return;
+    if (l.docLineIndex !== undefined && l.docLineIndex !== null && l.docLineIndex !== '') {
+      currentLineKeys.add(`${l.docId}__${l.docLineIndex}`);
+    } else {
+      currentDocWholeIds.add(l.docId);
+    }
+  });
 
-  if (countEl) {
-    countEl.textContent = `${invoicePickerSelectedIds.size} 件選択中`;
-  }
+  updatePickerSelectionSummary();
 
   if (docs.length === 0) {
     tbody.innerHTML = `<tr><td colspan="6" style="padding:24px; text-align:center; color:#64748b;">条件に一致する確定済みの納品・請求書が見つかりません。</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = docs.map(doc => {
+  const rowsHtml = [];
+  docs.forEach(doc => {
     const docId = doc.id;
     const totals = doc.totals || {};
-    const subtotalExTax = Number(totals.subtotal ?? doc.totalAmount ?? 0);
-    const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
-    const itemSummary = itemsArr.map(i => i.name).filter(Boolean).slice(0, 2).join('、') + (itemsArr.length > 2 ? ` 他${itemsArr.length - 2}点` : '');
-    const checked = invoicePickerSelectedIds.has(docId) ? 'checked' : '';
-    const usedElsewhere = usedMap.get(docId);
-    const inCurrent = currentLineDocIds.has(docId);
+    const subtotalExTax = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
+    const docKeys = invoicePickerOrderedKeys.filter(k => k.startsWith(`${docId}__`));
+    const allChecked = docKeys.length > 0 && docKeys.every(k => invoicePickerLineMap.get(k)?.checked);
+    const wholeUsedElsewhere = docUsedMap.get(docId);
 
-    let warnHtml = '';
-    if (inCurrent) {
-      warnHtml += `<span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#dbeafe; color:#1d4ed8; margin-right:4px;">編集明細に追加済</span>`;
-    }
-    if (usedElsewhere && usedElsewhere.length > 0) {
-      warnHtml += `<span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#fef2f2; color:#dc2626; border:1px solid #fecaca;">⚠️ 他明細で引用済: ${comEscape(usedElsewhere.join(', '))}</span>`;
-    }
-
-    return `
-      <tr style="border-bottom:1px solid #e2e8f0; cursor:pointer;" class="com-picker-row" data-doc-id="${comEscape(docId)}">
-        <td style="padding:8px; text-align:center;">
-          <input type="checkbox" class="com-picker-chk" data-doc-id="${comEscape(docId)}" ${checked} style="width:16px; height:16px; cursor:pointer;">
+    // 伝票グループヘッダ行
+    rowsHtml.push(`
+      <tr style="background:#eef2ff; border-top:2px solid #cbd5e1; border-bottom:1px solid #c7d2fe;">
+        <td style="padding:7px 8px; text-align:center;">
+          <button type="button" class="btn btn-secondary btn-xs com-picker-toggle-doc" data-doc-id="${comEscape(docId)}"
+            style="font-size:10px; padding:2px 5px; font-weight:700; ${allChecked ? 'background:#2563eb; color:#fff; border-color:#2563eb;' : ''}"
+            title="この請求書の全明細を選択/解除">${allChecked ? '解除' : '全選'}</button>
         </td>
-        <td style="padding:8px; font-weight:700; color:#1e3a8a;">
-          <div>${comEscape(doc.docNumber || '-')}</div>
-          <div style="font-size:11px; color:#64748b; font-weight:400;">${comEscape(doc.issueDate || '-')}</div>
-        </td>
-        <td style="padding:8px;">
-          <div style="font-weight:700;">${comEscape(doc.clientName || '-')}</div>
-          ${doc.endUserName ? `<div style="font-size:11px; color:#047857;">ユーザー: ${comEscape(doc.endUserName)}</div>` : ''}
-          ${warnHtml ? `<div style="margin-top:3px;">${warnHtml}</div>` : ''}
-        </td>
-        <td style="padding:8px; font-size:11.5px; color:#334155;">
-          ${doc.title ? `<div style="font-weight:600;">${comEscape(doc.title)}</div>` : ''}
-          <div>${comEscape(itemSummary || '-')}</div>
-        </td>
-        <td style="padding:8px; text-align:right; font-weight:700;">
-          <div>${comFmtYen(subtotalExTax)}</div>
-          <div style="font-size:10px; color:#64748b;">(税抜売上基準)</div>
+        <td colspan="5" style="padding:7px 10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span style="font-weight:800; color:#1e3a8a;">📄 ${comEscape(doc.docNumber || '-')}</span>
+              <span style="font-size:11px; color:#475569;">${comEscape(doc.issueDate || '-')}</span>
+              <span style="font-weight:700; color:#0f172a;">${comEscape(doc.clientName || '-')}</span>
+              ${doc.endUserName ? `<span style="font-size:11px; color:#047857; font-weight:600;">(ユーザー: ${comEscape(doc.endUserName)})</span>` : ''}
+              ${doc.title ? `<span style="font-size:11px; color:#334155;">〔${comEscape(doc.title)}〕</span>` : ''}
+              ${(wholeUsedElsewhere && wholeUsedElsewhere.length) ? `<span style="font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#fef2f2; color:#dc2626; border:1px solid #fecaca;">⚠️ 伝票単位で引用済: ${comEscape(wholeUsedElsewhere.join(', '))}</span>` : ''}
+            </div>
+            <div style="font-size:11.5px; font-weight:800; color:#1e293b;">伝票税抜小計: ${comFmtYen(subtotalExTax)}（${docKeys.length}明細）</div>
+          </div>
         </td>
       </tr>
-    `;
-  }).join('');
+    `);
+
+    // 請求書の明細行ごとにレンダリング
+    docKeys.forEach((key, lineOrder) => {
+      const item = invoicePickerLineMap.get(key);
+      if (!item) return;
+      const isRate = item.calcType !== 'fixed';
+      const estAmt = calcPickerItemCommission(item);
+      const usedElsewhere = lineUsedMap.get(key);
+      const inCurrent = currentLineKeys.has(key) || currentDocWholeIds.has(docId);
+
+      let warnHtml = '';
+      if (inCurrent) {
+        warnHtml += `<span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 5px; border-radius:4px; background:#dbeafe; color:#1d4ed8; margin-right:4px;">編集明細に追加済</span>`;
+      }
+      if (usedElsewhere && usedElsewhere.length > 0) {
+        warnHtml += `<span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 5px; border-radius:4px; background:#fef2f2; color:#dc2626; border:1px solid #fecaca;">⚠️ 他明細で引用済: ${comEscape(usedElsewhere.join(', '))}</span>`;
+      }
+
+      rowsHtml.push(`
+        <tr class="com-picker-line-row" data-key="${comEscape(key)}" style="border-bottom:1px solid #e2e8f0; background:${item.checked ? '#f0fdf4' : '#ffffff'};">
+          <td style="padding:7px 8px; text-align:center;">
+            <input type="checkbox" class="com-picker-chk" data-key="${comEscape(key)}" ${item.checked ? 'checked' : ''} style="width:16px; height:16px; cursor:pointer;">
+          </td>
+          <td style="padding:7px 8px;">
+            <div style="display:flex; align-items:baseline; gap:6px; flex-wrap:wrap;">
+              <span style="font-size:10.5px; font-weight:700; color:#64748b; background:#f1f5f9; padding:1px 5px; border-radius:4px;">#${lineOrder + 1}</span>
+              <span style="font-weight:700; color:#0f172a;">${comEscape(item.itemName)}</span>
+              <span style="font-size:11px; color:#475569;">(${comEscape(item.quantity)}${comEscape(item.unit)} × ${comFmtYen(item.unitPrice)})</span>
+            </div>
+            ${item.itemNotes ? `<div style="font-size:11px; color:#64748b; margin-top:2px;">備考: ${comEscape(item.itemNotes)}</div>` : ''}
+            ${warnHtml ? `<div style="margin-top:3px;">${warnHtml}</div>` : ''}
+          </td>
+          <td style="padding:7px 8px; text-align:right; font-weight:700; color:#0f172a;">
+            ${comFmtYen(item.salesBase)}
+          </td>
+          <td style="padding:7px 6px;">
+            <select class="form-input com-picker-calc-type" data-key="${comEscape(key)}" style="font-size:0.78rem; padding:4px 6px; font-weight:700;">
+              <option value="rate" ${isRate ? 'selected' : ''}>定率 (%)</option>
+              <option value="fixed" ${!isRate ? 'selected' : ''}>定額 (円)</option>
+            </select>
+          </td>
+          <td style="padding:7px 6px;">
+            <div style="display:flex; align-items:center; gap:4px;">
+              <input type="number" class="form-input com-picker-val-input" data-key="${comEscape(key)}"
+                value="${isRate ? item.ratePct : item.fixedAmount}"
+                step="${isRate ? '0.1' : '500'}" min="0"
+                style="font-size:0.82rem; padding:4px 6px; text-align:right; width:82px; font-weight:700;">
+              <span class="com-picker-unit" style="font-size:11px; font-weight:700; color:#475569;">${isRate ? '%' : '円'}</span>
+            </div>
+          </td>
+          <td style="padding:7px 8px; text-align:right; font-weight:800; color:${item.checked ? '#15803d' : '#334155'};" class="com-picker-preview-amt" data-key="${comEscape(key)}">
+            ${comFmtYen(estAmt)}
+          </td>
+        </tr>
+      `);
+    });
+  });
+
+  tbody.innerHTML = rowsHtml.join('');
 }
 
-function applySelectedInvoicesToCommission(calcType = 'rate') {
-  if (invoicePickerSelectedIds.size === 0) {
-    comNotify('引用する確定伝票にチェックを入れてください', 'warning');
+function applyBulkSettingToSelectedPickerLines(mode) {
+  const rateVal = Number(document.getElementById('comPickerApplyRate')?.value ?? 10) || 0;
+  const fixedVal = Math.round(Number(document.getElementById('comPickerApplyFixed')?.value ?? 0) || 0);
+  let updated = 0;
+  invoicePickerLineMap.forEach(item => {
+    if (!item || !item.checked) return;
+    item.calcType = mode;
+    if (mode === 'rate') item.ratePct = rateVal;
+    else item.fixedAmount = fixedVal;
+    updated++;
+  });
+  if (updated === 0) {
+    comNotify('一括設定を適用する明細にチェックを入れてください', 'warning');
     return;
   }
-  const ratePct = Number(document.getElementById('comPickerApplyRate')?.value ?? 10) || 0;
-  const fixedAmt = Math.round(Number(document.getElementById('comPickerApplyFixed')?.value ?? 0) || 0);
-  const docs = getConfirmedSalesInvoicesForPicker();
-  const docMap = new Map(docs.map(d => [d.id, d]));
+  renderCommissionInvoicePickerList();
+  comNotify(`選択中の ${updated} 件に${mode === 'rate' ? `定率 ${rateVal}%` : `定額 ${comFmtYen(fixedVal)}`} を適用しました`, 'info');
+}
+
+function applySelectedInvoicesToCommission() {
+  const selected = [];
+  invoicePickerOrderedKeys.forEach(key => {
+    const item = invoicePickerLineMap.get(key);
+    if (item && item.checked) selected.push(item);
+  });
+
+  if (selected.length === 0) {
+    comNotify('取り込む請求書明細にチェックを入れてください', 'warning');
+    return;
+  }
 
   if (!currentCommissionRecord) currentCommissionRecord = createEmptyCommissionRecord();
   if (!Array.isArray(currentCommissionRecord.lines)) currentCommissionRecord.lines = [];
 
-  let added = 0;
-  invoicePickerSelectedIds.forEach(docId => {
-    const doc = docMap.get(docId);
-    if (!doc) return;
-    const totals = doc.totals || {};
-    const salesBase = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
-    const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
-    const itemSummary = doc.title || itemsArr.map(i => i.name).filter(Boolean).slice(0, 2).join('・') || '売上案件';
-
+  selected.forEach(item => {
+    const qtyText = (item.quantity && item.quantity !== 1) ? ` × ${item.quantity}${item.unit || ''}` : '';
     const newLine = {
       id: `cln_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
       sourceType: 'invoice',
-      docId: doc.id,
-      docNumber: doc.docNumber || '',
-      issueDate: doc.issueDate || '',
-      clientName: doc.clientName || '',
-      endUserName: doc.endUserName || '',
-      itemSummary,
-      salesBase,
-      calcType,
-      ratePct,
-      fixedAmount: fixedAmt,
+      docId: item.docId,
+      docLineIndex: item.docLineIndex,
+      docNumber: item.docNumber,
+      issueDate: item.issueDate,
+      clientName: item.clientName,
+      endUserName: item.endUserName,
+      itemSummary: `${item.itemName}${qtyText}`,
+      salesBase: item.salesBase,
+      calcType: item.calcType,
+      ratePct: Number(item.ratePct) || 0,
+      fixedAmount: Math.round(Number(item.fixedAmount) || 0),
       manualOverride: false,
       commissionAmount: 0
     };
     newLine.commissionAmount = calculateCommissionLineAmount(newLine);
     currentCommissionRecord.lines.push(newLine);
-    added++;
   });
 
-  console.log('【営業マージン伝票引用】追加完了', { added, calcType, ratePct, fixedAmt });
+  console.log('【営業マージン伝票明細引用】追加完了', { added: selected.length, lines: selected.map(s => ({ doc: s.docNumber, item: s.itemName, calcType: s.calcType })) });
   closeCommissionInvoicePicker();
   renderCommissionLinesTable();
   renderCommissionSummaryAndPreview();
-  comNotify(`確定伝票から ${added} 件の明細を追加しました`, 'success');
+  comNotify(`請求書明細から ${selected.length} 件を追加しました`, 'success');
 }
 
 function addManualCommissionLine() {
@@ -49882,8 +50053,13 @@ function bindCommissionEventsOnce() {
 
   document.getElementById('btnComPickInvoices')?.addEventListener('click', openCommissionInvoicePicker);
   document.getElementById('btnCloseComPickerModal')?.addEventListener('click', closeCommissionInvoicePicker);
-  document.getElementById('btnComPickerApplyRate')?.addEventListener('click', () => applySelectedInvoicesToCommission('rate'));
-  document.getElementById('btnComPickerApplyFixed')?.addEventListener('click', () => applySelectedInvoicesToCommission('fixed'));
+  document.getElementById('btnComPickerBulkRate')?.addEventListener('click', () => applyBulkSettingToSelectedPickerLines('rate'));
+  document.getElementById('btnComPickerBulkFixed')?.addEventListener('click', () => applyBulkSettingToSelectedPickerLines('fixed'));
+  document.getElementById('btnComPickerClearSel')?.addEventListener('click', () => {
+    invoicePickerLineMap.forEach(it => { if (it) it.checked = false; });
+    renderCommissionInvoicePickerList();
+  });
+  document.getElementById('btnComPickerAddSelected')?.addEventListener('click', applySelectedInvoicesToCommission);
   document.getElementById('comPickerMonthFilter')?.addEventListener('change', renderCommissionInvoicePickerList);
   document.getElementById('comPickerSearchInput')?.addEventListener('input', renderCommissionInvoicePickerList);
 
@@ -49965,6 +50141,35 @@ function bindCommissionEventsOnce() {
         line[field] = lineInput.value;
       }
       renderCommissionSummaryAndPreview();
+      return;
+    }
+
+    // ピッカー内の値（% or 円）入力で支給見込額だけリアルタイム更新（フォーカス維持）
+    const pickerValInput = e.target.closest('.com-picker-val-input');
+    if (pickerValInput) {
+      const key = pickerValInput.dataset.key;
+      const item = invoicePickerLineMap.get(key);
+      if (!item) return;
+      const numVal = Number(pickerValInput.value) || 0;
+      if (item.calcType === 'fixed') {
+        item.fixedAmount = Math.round(numVal);
+      } else {
+        item.ratePct = numVal;
+      }
+      // 値を変更したら自動でチェックONにすると直感的
+      if (!item.checked) {
+        item.checked = true;
+        const row = pickerValInput.closest('tr');
+        const chk = row?.querySelector('.com-picker-chk');
+        if (chk) chk.checked = true;
+        if (row) row.style.background = '#f0fdf4';
+      }
+      const amtCell = document.querySelector(`.com-picker-preview-amt[data-key="${key}"]`);
+      if (amtCell) {
+        amtCell.textContent = comFmtYen(calcPickerItemCommission(item));
+        amtCell.style.color = '#15803d';
+      }
+      updatePickerSelectionSummary();
     }
   });
 
@@ -49982,13 +50187,29 @@ function bindCommissionEventsOnce() {
       return;
     }
 
+    const pickerTypeSel = e.target.closest('.com-picker-calc-type');
+    if (pickerTypeSel) {
+      const key = pickerTypeSel.dataset.key;
+      const item = invoicePickerLineMap.get(key);
+      if (!item) return;
+      item.calcType = pickerTypeSel.value;
+      if (!item.checked) item.checked = true;
+      renderCommissionInvoicePickerList();
+      return;
+    }
+
     const chk = e.target.closest('.com-picker-chk');
     if (chk) {
-      const docId = chk.dataset.docId;
-      if (chk.checked) invoicePickerSelectedIds.add(docId);
-      else invoicePickerSelectedIds.delete(docId);
-      const countEl = document.getElementById('comPickerSelectedCount');
-      if (countEl) countEl.textContent = `${invoicePickerSelectedIds.size} 件選択中`;
+      const key = chk.dataset.key;
+      const item = invoicePickerLineMap.get(key);
+      if (item) {
+        item.checked = Boolean(chk.checked);
+        const row = chk.closest('tr');
+        if (row) row.style.background = item.checked ? '#f0fdf4' : '#ffffff';
+        const amtCell = document.querySelector(`.com-picker-preview-amt[data-key="${key}"]`);
+        if (amtCell) amtCell.style.color = item.checked ? '#15803d' : '#334155';
+        updatePickerSelectionSummary();
+      }
     }
   });
 
@@ -50080,17 +50301,33 @@ function bindCommissionEventsOnce() {
       return;
     }
 
-    // ピッカー行クリックでチェック反転（checkbox直接クリック時はブラウザ既定に任せる）
-    const pickerRow = e.target.closest('.com-picker-row');
-    if (pickerRow && !e.target.classList.contains('com-picker-chk')) {
-      const docId = pickerRow.dataset.docId;
+    // 伝票グループ単位 全選択 / 解除
+    const toggleDocBtn = e.target.closest('.com-picker-toggle-doc');
+    if (toggleDocBtn) {
+      const docId = toggleDocBtn.dataset.docId;
+      const docKeys = invoicePickerOrderedKeys.filter(k => k.startsWith(`${docId}__`));
+      const allChecked = docKeys.length > 0 && docKeys.every(k => invoicePickerLineMap.get(k)?.checked);
+      docKeys.forEach(k => {
+        const it = invoicePickerLineMap.get(k);
+        if (it) it.checked = !allChecked;
+      });
+      renderCommissionInvoicePickerList();
+      return;
+    }
+
+    // ピッカー行クリックでチェック反転（入力欄・select・checkbox直接操作時は除外）
+    const pickerRow = e.target.closest('.com-picker-line-row');
+    if (pickerRow && !e.target.closest('input, select, button')) {
+      const key = pickerRow.dataset.key;
+      const item = invoicePickerLineMap.get(key);
       const chk = pickerRow.querySelector('.com-picker-chk');
-      if (chk) {
-        chk.checked = !chk.checked;
-        if (chk.checked) invoicePickerSelectedIds.add(docId);
-        else invoicePickerSelectedIds.delete(docId);
-        const countEl = document.getElementById('comPickerSelectedCount');
-        if (countEl) countEl.textContent = `${invoicePickerSelectedIds.size} 件選択中`;
+      if (item && chk) {
+        item.checked = !item.checked;
+        chk.checked = item.checked;
+        pickerRow.style.background = item.checked ? '#f0fdf4' : '#ffffff';
+        const amtCell = pickerRow.querySelector('.com-picker-preview-amt');
+        if (amtCell) amtCell.style.color = item.checked ? '#15803d' : '#334155';
+        updatePickerSelectionSummary();
       }
     }
   });

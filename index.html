@@ -372,7 +372,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
         </div>
       </div>
 
@@ -6030,7 +6030,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -6273,7 +6273,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">共有ドライブ（フォルダ・PDF共有）</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
           </div>
           <span class="view-screen-subtitle">Mac ⇄ Windows 間でPDF入りフォルダを丸ごと共有・ブラウザ内プレビュー・文字化け防止ZIP一括ダウンロード</span>
         </div>
@@ -6973,7 +6973,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">外部営業マージン明細・支払管理</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-sales-commission</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
           </div>
           <span class="view-screen-subtitle">外部営業担当への紹介手数料・報酬計算（確定伝票引用/自由入力）・消費税/源泉徴収設定・A4支払通知書印刷＆財務会計連動</span>
         </div>
@@ -7089,15 +7089,15 @@
               <div>
                 <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">消費税区分</label>
                 <select id="comInputTaxMode" class="form-input" style="font-size:0.8rem;">
+                  <option value="exempt" selected>消費税なし（税抜支給・対象外）</option>
                   <option value="exclusive_10">外税 10%（報酬+10%）</option>
                   <option value="inclusive_10">内税 10%（税込入力）</option>
-                  <option value="exempt">対象外（非課税等）</option>
                 </select>
               </div>
               <div>
                 <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">インボイス区分</label>
                 <select id="comInputInvoiceType" class="form-input" style="font-size:0.8rem;">
-                  <option value="none">T番号なし（免税・一般）</option>
+                  <option value="none" selected>インボイス無し（T番号なし）</option>
                   <option value="qualified">適格事業者（100%控除）</option>
                   <option value="transitional">経過措置（80%控除）</option>
                 </select>
@@ -7182,7 +7182,7 @@
                 <tr>
                   <th style="padding: 7px 6px; text-align: left; width: 122px;">引用元/番号/日付</th>
                   <th style="padding: 7px 6px; text-align: left;">顧客・案件内容</th>
-                  <th style="padding: 7px 6px; text-align: right; width: 96px;">売上基準額</th>
+                  <th style="padding: 7px 6px; text-align: right; width: 96px;">売上基準(税抜)</th>
                   <th style="padding: 7px 6px; text-align: left; width: 88px;">計算方法</th>
                   <th style="padding: 7px 6px; text-align: left; width: 102px;">料率% / 固定額</th>
                   <th style="padding: 7px 6px; text-align: right; width: 108px;">報酬額</th>
@@ -7289,9 +7289,9 @@
             <div>
               <label style="display:block; font-size:0.74rem; font-weight:700;">既定の消費税区分</label>
               <select id="comAgentTaxMode" class="form-input" style="font-size:0.82rem;">
+                <option value="exempt" selected>消費税なし（税抜支給）</option>
                 <option value="exclusive_10">外税 10%</option>
                 <option value="inclusive_10">内税 10%</option>
-                <option value="exempt">対象外</option>
               </select>
             </div>
             <div>
@@ -7328,7 +7328,7 @@
             <div>
               <label style="display:block; font-size:0.74rem; font-weight:700;">インボイス区分</label>
               <select id="comAgentInvoiceType" class="form-input" style="font-size:0.82rem;">
-                <option value="none">T番号なし（免税等）</option>
+                <option value="none" selected>インボイス無し（T番号なし）</option>
                 <option value="qualified">適格事業者</option>
                 <option value="transitional">経過措置80%</option>
               </select>
@@ -7352,50 +7352,53 @@
     </div>
   </div>
 
-  <!-- 確定売上伝票 引用ピッカーモーダル -->
+  <!-- 確定売上伝票 引用ピッカーモーダル（明細単位で定率・定額を選択可能） -->
   <div class="modal-overlay" id="commissionInvoicePickerModal" style="z-index: 10090;">
-    <div class="modal-content" style="width: 94vw; max-width: 980px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;">
+    <div class="modal-content" style="width: 96vw; max-width: 1120px; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden;">
       <div class="modal-header" style="padding: 12px 18px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
         <div>
-          <h3 style="margin: 0; font-size: 1rem; font-weight: 800;">📄 確定売上伝票からマージン対象を引用</h3>
-          <span style="font-size:0.76rem; color:#64748b;">確定発行済みの納品・請求書のみ表示されます（他明細で既に引用済みの伝票には警告が出ます）</span>
+          <h3 style="margin: 0; font-size: 1rem; font-weight: 800;">📄 確定売上伝票・明細からマージン対象を選択</h3>
+          <span style="font-size:0.76rem; color:#64748b;">請求書の<strong>明細行ごと</strong>にチェックを入れ、個別に「定率(%)」または「定額(円)」を指定して支給明細へ取り込めます（税抜金額ベース）</span>
         </div>
         <button type="button" class="modal-close" id="btnCloseComPickerModal" aria-label="閉じる">✕</button>
       </div>
-      <div style="padding: 12px 18px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+      <div style="padding: 10px 18px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
         <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
           <input type="month" id="comPickerMonthFilter" class="form-input" style="font-size:0.82rem; padding:5px 8px; width:145px;">
           <input type="search" id="comPickerSearchInput" class="form-input" placeholder="顧客名・伝票番号・商品名で絞り込み..." style="font-size:0.82rem; padding:5px 10px; width:240px;">
         </div>
-        <div id="comPickerSelectedCount" style="font-size:0.85rem; font-weight:800; color:#1d4ed8;">0 件選択中</div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 4px 10px;">
+          <span style="font-size:0.74rem; font-weight:800; color:#3730a3;">選択中を一括設定:</span>
+          <input type="number" id="comPickerApplyRate" class="form-input" value="10" step="0.1" style="width:62px; font-size:0.8rem; padding:3px 6px; text-align:right;">
+          <button type="button" id="btnComPickerBulkRate" class="btn btn-secondary btn-xs" style="font-weight:700; color:#1d4ed8; border-color:#93c5fd;">% に統一</button>
+          <input type="number" id="comPickerApplyFixed" class="form-input" value="10000" step="500" style="width:84px; font-size:0.8rem; padding:3px 6px; text-align:right;">
+          <button type="button" id="btnComPickerBulkFixed" class="btn btn-secondary btn-xs" style="font-weight:700; color:#6d28d9; border-color:#c4b5fd;">円定額に統一</button>
+        </div>
       </div>
       <div style="flex: 1; overflow-y: auto; padding: 0;">
         <table style="width: 100%; border-collapse: collapse; font-size: 0.82rem;">
-          <thead style="position: sticky; top: 0; background: #f1f5f9; border-bottom: 1px solid #cbd5e1; z-index: 1;">
+          <thead style="position: sticky; top: 0; background: #f1f5f9; border-bottom: 1px solid #cbd5e1; z-index: 2;">
             <tr>
               <th style="padding: 8px; width: 42px; text-align: center;">選択</th>
-              <th style="padding: 8px; text-align: left; width: 140px;">伝票番号 / 発行日</th>
-              <th style="padding: 8px; text-align: left;">得意先・エンドユーザー</th>
-              <th style="padding: 8px; text-align: left;">件名・商品概要</th>
-              <th style="padding: 8px; text-align: right; width: 120px;">税抜売上金額</th>
+              <th style="padding: 8px; text-align: left;">請求書明細（品名・数量・単価・備考）</th>
+              <th style="padding: 8px; text-align: right; width: 112px;">税抜売上金額</th>
+              <th style="padding: 8px; text-align: left; width: 108px;">支給方法</th>
+              <th style="padding: 8px; text-align: left; width: 116px;">率(%) / 定額(円)</th>
+              <th style="padding: 8px; text-align: right; width: 108px;">支給見込額</th>
             </tr>
           </thead>
           <tbody id="comPickerTableBody"></tbody>
         </table>
       </div>
       <div class="modal-footer" style="padding: 12px 18px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-          <label style="font-size:0.78rem; font-weight:700; display:inline-flex; align-items:center; gap:4px;">
-            料率(%): <input type="number" id="comPickerApplyRate" class="form-input" value="10" step="0.1" style="width:70px; font-size:0.82rem; padding:4px 6px;">
-          </label>
-          <button type="button" id="btnComPickerApplyRate" class="btn btn-primary btn-sm" style="font-weight:700;">＋ 選択伝票を定率(%)で追加</button>
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <span id="comPickerSelectedCount" style="font-size:0.86rem; font-weight:800; color:#1d4ed8;">0 件選択中</span>
+          <span id="comPickerSelectedTotal" style="font-size:0.86rem; font-weight:800; color:#0f172a;">支給合計見込: ¥0</span>
+          <button type="button" id="btnComPickerClearSel" class="btn btn-secondary btn-xs">選択をすべて解除</button>
         </div>
-        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-          <label style="font-size:0.78rem; font-weight:700; display:inline-flex; align-items:center; gap:4px;">
-            1件固定(円): <input type="number" id="comPickerApplyFixed" class="form-input" value="10000" step="500" style="width:92px; font-size:0.82rem; padding:4px 6px;">
-          </label>
-          <button type="button" id="btnComPickerApplyFixed" class="btn btn-secondary btn-sm" style="font-weight:700; border-color:#7c3aed; color:#6d28d9;">＋ 選択伝票を定額(円)で追加</button>
-        </div>
+        <button type="button" id="btnComPickerAddSelected" class="btn btn-primary" style="font-weight:800; padding: 8px 18px;">
+          ➕ チェックした明細を各行の定額・率で追加
+        </button>
       </div>
     </div>
   </div>
@@ -8849,7 +8852,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261216_sales_commission"></script>
+  <script src="js/app.bundle.js?v=20261216_commission_line_mode"></script>
 </body>
 
 </html>
