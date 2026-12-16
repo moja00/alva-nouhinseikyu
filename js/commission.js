@@ -499,16 +499,23 @@ function renderCommissionLinesTable() {
 function renderCommissionSummaryAndPreview() {
   const rec = syncRecordFromForm();
   const s = calculateCommissionSummary(rec);
+  const isNoTax = (rec.taxMode === 'exempt');
 
   const setText = (id, txt) => {
     const el = document.getElementById(id);
     if (el) el.textContent = txt;
   };
+  setText('comSumExTaxLabel', isNoTax ? '報酬合計（消費税無し）' : '報酬小計（税抜）');
   setText('comSumExTax', comFmtYen(s.subtotalExTax));
   setText('comSumTax', comFmtYen(s.taxAmount));
   setText('comSumGross', comFmtYen(s.grossAmount));
   setText('comSumWithholding', s.withholdingAmount > 0 ? `- ${comFmtYen(s.withholdingAmount)}` : '¥0');
   setText('comSumNetPay', comFmtYen(s.netPayAmount));
+
+  const taxRow = document.getElementById('comSumTaxRow');
+  const grossRow = document.getElementById('comSumGrossRow');
+  if (taxRow) taxRow.style.display = isNoTax ? 'none' : 'flex';
+  if (grossRow) grossRow.style.display = isNoTax ? 'none' : 'flex';
 
   // 自動仕訳プレビュー
   const jnlBox = document.getElementById('comJournalPreviewBox');
@@ -532,7 +539,7 @@ function renderCommissionSummaryAndPreview() {
       jnlBox.innerHTML = `
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px; font-size:0.78rem;">
           <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:8px;">
-            <div style="font-weight:800; color:#1d4ed8; margin-bottom:4px;">借方（費用・仮払消費税）</div>
+            <div style="font-weight:800; color:#1d4ed8; margin-bottom:4px;">${isNoTax ? '借方（費用・消費税なし）' : '借方（費用・仮払消費税）'}</div>
             ${debitHtml}
           </div>
           <div style="background:#ecfdf5; border:1px solid #a7f3d0; border-radius:6px; padding:8px;">
@@ -625,7 +632,7 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
           </div>
           <div style="font-size:11px; color:#475569;">
             <div>区分：${comEscape(taxLabelMap[rec.taxMode] || '')} ／ ${comEscape(whLabelMap[rec.withholdingMode] || '')}</div>
-            <div>インボイス：${comEscape(invLabelMap[rec.invoiceType] || '')}</div>
+            ${(rec.taxMode !== 'exempt' || rec.invoiceType !== 'none') ? `<div>インボイス：${comEscape(invLabelMap[rec.invoiceType] || '')}</div>` : ''}
           </div>
           <div style="margin-top: 10px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 6px; padding: 10px 14px; display:flex; justify-content:space-between; align-items:center;">
             <span style="font-size: 12px; font-weight: 700; color: #1e40af;">差引お支払額（お振込額）</span>
@@ -676,18 +683,25 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
         </div>
 
         <table style="width: 260px; border-collapse: collapse; font-size: 11.5px; border: 1px solid #cbd5e1;">
+          ${rec.taxMode === 'exempt' ? `
+          <tr>
+            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額（消費税無し）</td>
+            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.subtotalExTax)}</td>
+          </tr>
+          ` : `
           <tr>
             <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額（税抜）</td>
             <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.subtotalExTax)}</td>
           </tr>
           <tr>
-            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">${rec.taxMode === 'exempt' ? '消費税（対象外）' : '消費税額等（10%）'}</td>
-            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${rec.taxMode === 'exempt' ? '対象外 (¥0)' : comFmtYen(s.taxAmount)}</td>
+            <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">消費税額等（10%）</td>
+            <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.taxAmount)}</td>
           </tr>
           <tr>
-            <td style="padding:6px 10px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">${rec.taxMode === 'exempt' ? '報酬小計' : '税込報酬合計'}</td>
+            <td style="padding:6px 10px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">税込報酬合計</td>
             <td style="padding:6px 10px; background:#f1f5f9; text-align:right; font-weight:800; border-bottom:1px solid #cbd5e1;">${comFmtYen(s.grossAmount)}</td>
           </tr>
+          `}
           <tr>
             <td style="padding:6px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1; color:#b91c1c;">源泉徴収税額</td>
             <td style="padding:6px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; color:#b91c1c;">${s.withholdingAmount > 0 ? `- ${comFmtYen(s.withholdingAmount)}` : '¥0'}</td>
@@ -867,7 +881,7 @@ function renderCommissionHistoryTable() {
   });
 
   if (kpiBox) {
-    kpiBox.innerHTML = `該当 <strong>${records.length}</strong>件（確定 ${paidCount}件） ／ 税込合計 <strong>${comFmtYen(totalGross)}</strong> ／ 源泉合計 <strong style="color:#b91c1c;">${comFmtYen(totalWh)}</strong> ／ 差引支払合計 <strong style="color:#1e3a8a;">${comFmtYen(totalNet)}</strong>`;
+    kpiBox.innerHTML = `該当 <strong>${records.length}</strong>件（確定 ${paidCount}件） ／ 報酬合計 <strong>${comFmtYen(totalGross)}</strong> ／ 源泉合計 <strong style="color:#b91c1c;">${comFmtYen(totalWh)}</strong> ／ 差引支払合計 <strong style="color:#1e3a8a;">${comFmtYen(totalNet)}</strong>`;
   }
 
   if (records.length === 0) {

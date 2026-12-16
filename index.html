@@ -372,7 +372,7 @@
           style="margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #64748b; font-weight: 600; padding: 4px 8px;">
           <span>システムバージョン:</span>
           <span
-            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
+            style="color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 8px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
         </div>
       </div>
 
@@ -6030,7 +6030,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">勤怠管理・退勤タイムカード</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
           </div>
           <span class="view-screen-subtitle">休憩1時間自動控除・ワンタップ出退勤打刻・月次出勤簿・打刻漏れ修正</span>
         </div>
@@ -6273,7 +6273,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">共有ドライブ（フォルダ・PDF共有）</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
           </div>
           <span class="view-screen-subtitle">Mac ⇄ Windows 間でPDF入りフォルダを丸ごと共有・ブラウザ内プレビュー・文字化け防止ZIP一括ダウンロード</span>
         </div>
@@ -6973,7 +6973,7 @@
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <h2 class="view-screen-title" style="margin: 0;">外部営業マージン明細・支払管理</h2>
             <span
-              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-line-mode</span>
+              style="font-size: 10px; color: #047857; font-weight: 700; background: #ecfdf5; border: 1px solid #a7f3d0; padding: 1px 7px; border-radius: 9999px;">v2026.12.16-commission-no-tax</span>
           </div>
           <span class="view-screen-subtitle">外部営業担当への紹介手数料・報酬計算（確定伝票引用/自由入力）・消費税/源泉徴収設定・A4支払通知書印刷＆財務会計連動</span>
         </div>
@@ -7018,7 +7018,7 @@
                 <th style="padding: 8px 10px; text-align: left;">対象月（支払日）</th>
                 <th style="padding: 8px 10px; text-align: left;">外部営業担当</th>
                 <th style="padding: 8px 10px; text-align: center;">明細数</th>
-                <th style="padding: 8px 10px; text-align: right;">税込報酬</th>
+                <th style="padding: 8px 10px; text-align: right;">報酬合計</th>
                 <th style="padding: 8px 10px; text-align: right;">源泉徴収</th>
                 <th style="padding: 8px 10px; text-align: right;">差引支払額</th>
                 <th style="padding: 8px 10px; text-align: center;">ステータス</th>
@@ -7089,9 +7089,9 @@
               <div>
                 <label style="display:block; font-size:0.72rem; font-weight:700; color:#475569;">消費税区分</label>
                 <select id="comInputTaxMode" class="form-input" style="font-size:0.8rem;">
-                  <option value="exempt" selected>消費税なし（税抜支給・対象外）</option>
-                  <option value="exclusive_10">外税 10%（報酬+10%）</option>
-                  <option value="inclusive_10">内税 10%（税込入力）</option>
+                  <option value="exempt" selected>消費税無し（0円・対象外）</option>
+                  <option value="exclusive_10">消費税あり（外税 10% 加算）</option>
+                  <option value="inclusive_10">消費税あり（内税 10% 込み）</option>
                 </select>
               </div>
               <div>
@@ -7200,15 +7200,15 @@
               <textarea id="comInputNotes" class="form-input" rows="4" placeholder="お振込予定日や算定根拠の補足など..." style="font-size:0.8rem;"></textarea>
             </div>
             <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; font-size: 0.82rem;">
-              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                <span style="color:#475569;">報酬小計（税抜）</span>
+              <div id="comSumExTaxRow" style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span id="comSumExTaxLabel" style="color:#475569;">報酬合計（消費税無し）</span>
                 <strong id="comSumExTax">¥0</strong>
               </div>
-              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+              <div id="comSumTaxRow" style="display:none; justify-content:space-between; margin-bottom:4px;">
                 <span style="color:#475569;">消費税額等</span>
                 <strong id="comSumTax">¥0</strong>
               </div>
-              <div style="display:flex; justify-content:space-between; padding-top:4px; border-top:1px solid #cbd5e1; margin-bottom:4px;">
+              <div id="comSumGrossRow" style="display:none; justify-content:space-between; padding-top:4px; border-top:1px solid #cbd5e1; margin-bottom:4px;">
                 <span style="font-weight:700;">税込報酬合計</span>
                 <strong id="comSumGross">¥0</strong>
               </div>
@@ -7289,9 +7289,9 @@
             <div>
               <label style="display:block; font-size:0.74rem; font-weight:700;">既定の消費税区分</label>
               <select id="comAgentTaxMode" class="form-input" style="font-size:0.82rem;">
-                <option value="exempt" selected>消費税なし（税抜支給）</option>
-                <option value="exclusive_10">外税 10%</option>
-                <option value="inclusive_10">内税 10%</option>
+                <option value="exempt" selected>消費税無し（0円・対象外）</option>
+                <option value="exclusive_10">消費税あり（外税 10%）</option>
+                <option value="inclusive_10">消費税あり（内税 10%）</option>
               </select>
             </div>
             <div>
@@ -8852,7 +8852,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- JavaScript エントリーポイント (file:// 及び http:// 部分両対応) -->
-  <script src="js/app.bundle.js?v=20261216_commission_line_mode"></script>
+  <script src="js/app.bundle.js?v=20261216_commission_no_tax"></script>
 </body>
 
 </html>
