@@ -29196,18 +29196,10 @@ function setupFirebaseAuth() {
   }
   const auth = firebase.auth();
 
-  window.signOutApp = () => {
-    try { localStorage.removeItem('billcraft_cached_id_token'); } catch (e) { }
-    auth.signOut().then(() => {
-      window.location.reload();
-    });
-  };
-
   const loginOverlay = document.getElementById('loginOverlay');
   const loginEmailInput = document.getElementById('loginEmail');
   const btnSendLoginLink = document.getElementById('btnSendLoginLink');
   const loginMessageArea = document.getElementById('loginMessageArea');
-  const btnLogout = document.getElementById('btnLogout');
 
   if (auth.isSignInWithEmailLink(window.location.href)) {
     let email = window.localStorage.getItem('emailForSignIn');
@@ -29237,7 +29229,6 @@ function setupFirebaseAuth() {
   auth.onAuthStateChanged(async (user) => {
     if (user) {
       if (loginOverlay) loginOverlay.style.display = 'none';
-      if (btnLogout) btnLogout.style.display = 'inline-flex';
       try {
         const token = await user.getIdToken();
         if (token) localStorage.setItem('billcraft_cached_id_token', token);
@@ -29261,7 +29252,6 @@ function setupFirebaseAuth() {
       }
     } else {
       if (loginOverlay) loginOverlay.style.display = 'flex';
-      if (btnLogout) btnLogout.style.display = 'none';
       try { localStorage.removeItem('billcraft_cached_id_token'); } catch (e) { }
     }
   });

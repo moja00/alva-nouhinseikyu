@@ -3002,9 +3002,6 @@ label.form-label {
     gap: 4px !important;
     flex-shrink: 0 !important;
   }
-  .header-actions #btnLogout {
-    display: none !important;
-  }
   .header-actions #btnHeaderGlobalSync {
     display: inline-flex !important;
     padding: 4px 8px !important;
