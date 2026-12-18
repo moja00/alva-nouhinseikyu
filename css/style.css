@@ -670,7 +670,7 @@ label.form-label {
   line-height: 1.6;
   color: #334155;
   text-align: right;
-  padding-right: 32px;
+  padding-right: 18px;
 }
 
 .issuer-name-row {
@@ -691,8 +691,8 @@ label.form-label {
 
 .issuer-stamp-wrapper {
   position: absolute;
-  top: -10px;
-  right: -28px;
+  top: 14px;
+  right: -6px;
   width: 66px;
   height: 66px;
   pointer-events: none;

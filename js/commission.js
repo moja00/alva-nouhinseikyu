@@ -1,6 +1,6 @@
 /**
  * commission.js
- * 外部営業担当マージン（紹介手数料・業務委託報酬）支払明細管理 & 財務会計連動 & A4支払通知書出力
+ * 外部営業担当マージン（紹介手数料・業務委託報酬）支払明細管理 & 財務会計連動 & A4支払い明細書出力
  */
 
 const COMMISSION_EXPENSE_ACCOUNTS = {
@@ -497,7 +497,7 @@ function renderCommissionLinesTable() {
 }
 
 // --------------------------------------------------------------------------
-// 金額集計・自動仕訳プレビュー・A4通知書ライブプレビュー描画
+// 金額集計・自動仕訳プレビュー・A4支払い明細書ライブプレビュー描画
 // --------------------------------------------------------------------------
 function renderCommissionSummaryAndPreview() {
   const rec = syncRecordFromForm();
@@ -571,7 +571,7 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
   const targetYmText = rec.targetMonth ? `${rec.targetMonth.replace('-', '年')}月度` : '';
 
   const stampImg = issuer.stampDataUrl
-    ? `<img src="${issuer.stampDataUrl}" alt="社印" style="position:absolute; right:0; top:-6px; width:58px; height:58px; opacity:0.85; pointer-events:none;">`
+    ? `<img src="${issuer.stampDataUrl}" alt="社印" style="position:absolute; right:-10px; top:4px; width:62px; height:62px; opacity:0.85; mix-blend-mode:multiply; transform:rotate(-1.5deg); pointer-events:none; z-index:10;">`
     : '';
 
   const rowsHtml = lines.length > 0
@@ -613,8 +613,8 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
     <div style="font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif; color: #0f172a; padding: ${isForPrint ? '10mm 11mm' : '18px'}; background: #ffffff; line-height: 1.45; font-size: 12px;">
       <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom: 3px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 14px;">
         <div>
-          <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.14em; color: #1e3a8a;">支 払 通 知 書</div>
-          <div style="font-size: 11px; color: #475569; margin-top: 2px;">（外部営業マージン・業務委託報酬明細書）</div>
+          <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.14em; color: #1e3a8a;">支 払 い 明 細 書</div>
+          <div style="font-size: 11px; color: #475569; margin-top: 2px;">（外部営業マージン・業務委託報酬明細）</div>
         </div>
         <div style="text-align:right; font-size:11px; color:#334155;">
           <div>明細番号：<strong>${comEscape(rec.docNumber || '-')}</strong></div>
@@ -635,9 +635,11 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
           </div>
         </div>
 
-        <div style="width: 245px; position: relative; font-size: 11px; color: #334155; padding-top: 2px;">
-          ${stampImg}
-          <div style="font-size: 14px; font-weight: 800; color: #0f172a; margin-bottom: 4px;">${comEscape(issuer.name || '株式会社アルバワークス')}</div>
+        <div style="width: 255px; font-size: 11px; color: #334155; text-align: right; padding-right: 14px; padding-top: 2px;">
+          <div style="position: relative; display: inline-block; margin-bottom: 4px;">
+            <span style="font-size: 14px; font-weight: 800; color: #0f172a;">${comEscape(issuer.name || '株式会社アルバワークス')}</span>
+            ${stampImg}
+          </div>
           ${issuer.zip ? `<div>〒${comEscape(issuer.zip)}</div>` : ''}
           ${issuer.address ? `<div>${comEscape(issuer.address)}</div>` : ''}
           ${issuer.tel ? `<div>TEL: ${comEscape(issuer.tel)}</div>` : ''}
@@ -714,9 +716,9 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
 export function printCommissionStatement(record = null) {
   const target = record || syncRecordFromForm();
   const s = calculateCommissionSummary(target);
-  console.log('【営業マージン印刷】A4支払通知書生成開始', { docNumber: target.docNumber, agentName: target.agentName, netPayAmount: s.netPayAmount });
+  console.log('【営業マージン印刷】A4支払い明細書生成開始', { docNumber: target.docNumber, agentName: target.agentName, netPayAmount: s.netPayAmount });
 
-  const docTitle = `支払通知書_${target.docNumber || ''}_${target.agentName || '外部営業担当'}`;
+  const docTitle = `支払い明細書_${target.docNumber || ''}_${target.agentName || '外部営業担当'}`;
   const bodyHtml = buildCommissionStatementBodyHtml(target, s, true);
   const win = window.open('', '_blank', 'width=920,height=1050');
   if (!win) {
