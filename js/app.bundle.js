@@ -49177,16 +49177,25 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
   const issuer = typeof window.loadIssuerProfile === 'function' ? (window.loadIssuerProfile() || {}) : {};
   const s = summary || calculateCommissionSummary(rec);
   const lines = Array.isArray(rec.lines) ? rec.lines : [];
+  const count = lines.length;
 
-  const recipientCompany = rec.agentCompany ? `<div style="font-size:13px; color:#334155; font-weight:700; margin-bottom:2px;">${comEscape(rec.agentCompany)}</div>` : '';
+  // 明細数に応じて密度を自動調整（A4 1枚に無理なく収まりやすくする）
+  const isDense = isForPrint && count >= 15;
+  const isCompact = isForPrint && count >= 9 && !isDense;
+
+  const cellPad = isDense ? 'padding:4px 5px;' : (isCompact ? 'padding:5px 7px;' : 'padding:7px 8px;');
+  const titleFont = isDense ? 'font-size:10.5px;' : (isCompact ? 'font-size:11px;' : 'font-size:11.5px;');
+  const subFont = isDense ? 'font-size:9.5px;' : (isCompact ? 'font-size:10px;' : 'font-size:10.5px;');
+
+  const recipientCompany = rec.agentCompany ? `<div style="font-size:12px; color:#334155; font-weight:700; margin-bottom:1px;">${comEscape(rec.agentCompany)}</div>` : '';
   const recipientName = rec.agentName ? `${comEscape(rec.agentName)} 様` : '（支払先未指定）';
   const targetYmText = rec.targetMonth ? `${rec.targetMonth.replace('-', '年')}月度` : '';
 
   const stampImg = issuer.stampDataUrl
-    ? `<img src="${issuer.stampDataUrl}" alt="社印" style="position:absolute; right:-10px; top:4px; width:62px; height:62px; opacity:0.85; mix-blend-mode:multiply; transform:rotate(-1.5deg); pointer-events:none; z-index:10;">`
+    ? `<img src="${issuer.stampDataUrl}" alt="社印" style="position:absolute; right:-10px; top:3px; width:58px; height:58px; opacity:0.85; mix-blend-mode:multiply; transform:rotate(-1.5deg); pointer-events:none; z-index:10;">`
     : '';
 
-  const rowsHtml = lines.length > 0
+  const rowsHtml = count > 0
     ? lines.map((l, idx) => {
         const amt = calculateCommissionLineAmount(l);
         const isFixed = l.calcType === 'fixed';
@@ -49195,61 +49204,78 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
         const dateDisp = l.issueDate ? String(l.issueDate).replace(/-/g, '/') : '-';
         const clientText = comEscape(l.clientName || '-');
         const endUserBadge = l.endUserName
-          ? `<span style="display:inline-block; margin-left:6px; font-size:10px; font-weight:600; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:0 5px; border-radius:3px;">${comEscape(l.endUserName)} 様分</span>`
+          ? `<span style="display:inline-block; margin-left:5px; font-size:9.5px; font-weight:600; color:#047857; background:#ecfdf5; border:1px solid #a7f3d0; padding:0 4px; border-radius:3px;">${comEscape(l.endUserName)} 様分</span>`
           : '';
         const docBadge = l.docNumber
-          ? `<span style="display:inline-block; margin-left:6px; font-size:10px; font-weight:600; color:#475569; font-family:monospace;">${comEscape(l.docNumber)}</span>`
+          ? `<span style="display:inline-block; margin-left:5px; font-size:9.5px; font-weight:600; color:#475569; font-family:monospace;">${comEscape(l.docNumber)}</span>`
           : '';
+        const itemText = comEscape(l.itemSummary || '-');
+
+        // 15行以上の多明細時は1行寄りの高密度表示にしてA4 1ページ収容性を高める
+        const detailHtml = isDense
+          ? `<div style="line-height:1.3;">
+               <span style="font-weight:700; color:#0f172a; ${titleFont}">${clientText}</span>${endUserBadge}${docBadge}
+               <span style="color:#475569; ${subFont} margin-left:6px;">／ ${itemText}</span>
+             </div>`
+          : `<div style="line-height:1.38;">
+               <div style="font-weight:700; color:#0f172a; ${titleFont} margin-bottom:1px;">
+                 ${clientText}${endUserBadge}${docBadge}
+               </div>
+               <div style="${subFont} color:#334155;">${itemText}</div>
+             </div>`;
 
         return `
           <tr style="background:${rowBg}; break-inside:avoid; page-break-inside:avoid;">
-            <td style="padding:8px 5px; border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:center; color:#64748b; font-size:11px; vertical-align:middle;">${idx + 1}</td>
-            <td style="padding:8px 6px; border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:center; color:#334155; font-size:11px; white-space:nowrap; font-variant-numeric:tabular-nums; vertical-align:middle;">${comEscape(dateDisp)}</td>
-            <td style="padding:8px 10px; border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; vertical-align:middle; line-height:1.45;">
-              <div style="font-weight:700; color:#0f172a; font-size:12px; margin-bottom:2px;">
-                ${clientText}${endUserBadge}${docBadge}
-              </div>
-              <div style="font-size:11px; color:#334155;">${comEscape(l.itemSummary || '-')}</div>
+            <td style="${cellPad} border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:center; color:#64748b; ${subFont} vertical-align:middle;">${idx + 1}</td>
+            <td style="${cellPad} border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:center; color:#334155; ${subFont} white-space:nowrap; font-variant-numeric:tabular-nums; vertical-align:middle;">${comEscape(dateDisp)}</td>
+            <td style="${cellPad} border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; vertical-align:middle;">
+              ${detailHtml}
             </td>
-            <td style="padding:8px 8px; border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:right; color:#334155; white-space:nowrap; font-variant-numeric:tabular-nums; vertical-align:middle;">${isFixed ? '-' : comFmtYen(l.salesBase)}</td>
-            <td style="padding:8px 6px; border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:center; white-space:nowrap; vertical-align:middle;">
-              <span style="display:inline-block; font-size:10.5px; font-weight:700; padding:2px 6px; border-radius:4px; ${isFixed ? 'background:#f5f3ff; color:#6d28d9; border:1px solid #ddd6fe;' : 'background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;'}">${comEscape(rateDisp)}</span>
+            <td style="${cellPad} border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:right; color:#334155; ${titleFont} white-space:nowrap; font-variant-numeric:tabular-nums; vertical-align:middle;">${isFixed ? '-' : comFmtYen(l.salesBase)}</td>
+            <td style="${cellPad} border-bottom:1px solid #cbd5e1; border-right:1px solid #e2e8f0; text-align:center; white-space:nowrap; vertical-align:middle;">
+              <span style="display:inline-block; font-size:10px; font-weight:700; padding:1px 5px; border-radius:4px; ${isFixed ? 'background:#f5f3ff; color:#6d28d9; border:1px solid #ddd6fe;' : 'background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;'}">${comEscape(rateDisp)}</span>
             </td>
-            <td style="padding:8px 8px; border-bottom:1px solid #cbd5e1; text-align:right; font-weight:800; color:#0f172a; font-size:12.5px; white-space:nowrap; font-variant-numeric:tabular-nums; vertical-align:middle;">${comFmtYen(amt)}</td>
+            <td style="${cellPad} border-bottom:1px solid #cbd5e1; text-align:right; font-weight:800; color:#0f172a; ${titleFont} white-space:nowrap; font-variant-numeric:tabular-nums; vertical-align:middle;">${comFmtYen(amt)}</td>
           </tr>
         `;
       }).join('')
     : `<tr><td colspan="6" style="padding:20px; text-align:center; color:#94a3b8; border-bottom:1px solid #cbd5e1;">明細行がありません</td></tr>`;
 
+  // 印刷時は @page margin に任せて二重余白をなくし、A4縦いっぱいを活用
+  const wrapPad = isForPrint ? '4mm 6mm' : '16px';
+  const headerMb = isForPrint ? 'margin-bottom:10px; padding-bottom:7px;' : 'margin-bottom:14px; padding-bottom:10px;';
+  const topBlockMb = isForPrint ? 'margin-bottom:10px;' : 'margin-bottom:14px;';
+  const tableMb = isForPrint ? 'margin-bottom:10px;' : 'margin-bottom:14px;';
+
   return `
-    <div style="font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif; color: #0f172a; padding: ${isForPrint ? '10mm 11mm' : '18px'}; background: #ffffff; line-height: 1.45; font-size: 12px;">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom: 3px solid #1e3a8a; padding-bottom: 10px; margin-bottom: 14px;">
+    <div id="commissionPrintRoot" style="font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif; color: #0f172a; padding: ${wrapPad}; background: #ffffff; line-height: 1.4; font-size: 11.5px;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom: 2.5px solid #1e3a8a; ${headerMb}">
         <div>
-          <div style="font-size: 20px; font-weight: 800; letter-spacing: 0.14em; color: #1e3a8a;">支 払 い 明 細 書</div>
-          <div style="font-size: 11px; color: #475569; margin-top: 2px;">（外部営業マージン・業務委託報酬明細）</div>
+          <div style="font-size: 18px; font-weight: 800; letter-spacing: 0.14em; color: #1e3a8a;">支 払 い 明 細 書</div>
+          <div style="font-size: 10.5px; color: #475569; margin-top: 1px;">（外部営業マージン・業務委託報酬明細）</div>
         </div>
-        <div style="text-align:right; font-size:11px; color:#334155;">
+        <div style="text-align:right; font-size:10.5px; color:#334155; line-height:1.45;">
           <div>明細番号：<strong>${comEscape(rec.docNumber || '-')}</strong></div>
           <div>対象月度：<strong>${comEscape(targetYmText)}</strong></div>
           <div>お支払日：<strong>${comEscape(rec.paymentDate || '-')}</strong></div>
         </div>
       </div>
 
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap: 16px; margin-bottom: 16px;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap: 14px; ${topBlockMb}">
         <div style="flex:1;">
           ${recipientCompany}
-          <div style="font-size: 17px; font-weight: 800; border-bottom: 1.5px solid #334155; padding-bottom: 4px; margin-bottom: 12px; display:inline-block; min-width: 240px;">
+          <div style="font-size: 16px; font-weight: 800; border-bottom: 1.5px solid #334155; padding-bottom: 3px; margin-bottom: 8px; display:inline-block; min-width: 220px;">
             ${recipientName}
           </div>
-          <div style="background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 6px; padding: 10px 14px; display:flex; justify-content:space-between; align-items:center;">
-            <span style="font-size: 12px; font-weight: 700; color: #1e40af;">差引お支払額（お振込額）</span>
-            <span style="font-size: 20px; font-weight: 900; color: #1e3a8a; font-variant-numeric:tabular-nums;">${comFmtYen(s.netPayAmount)}</span>
+          <div style="background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 6px; padding: 7px 12px; display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size: 11.5px; font-weight: 700; color: #1e40af;">差引お支払額（お振込額）</span>
+            <span style="font-size: 18px; font-weight: 900; color: #1e3a8a; font-variant-numeric:tabular-nums;">${comFmtYen(s.netPayAmount)}</span>
           </div>
         </div>
 
-        <div style="width: 255px; font-size: 11px; color: #334155; text-align: right; padding-right: 14px; padding-top: 2px;">
-          <div style="position: relative; display: inline-block; margin-bottom: 4px;">
-            <span style="font-size: 14px; font-weight: 800; color: #0f172a;">${comEscape(issuer.name || '株式会社アルバワークス')}</span>
+        <div style="width: 250px; font-size: 10.5px; color: #334155; text-align: right; padding-right: 12px; padding-top: 2px; line-height:1.45;">
+          <div style="position: relative; display: inline-block; margin-bottom: 3px;">
+            <span style="font-size: 13.5px; font-weight: 800; color: #0f172a;">${comEscape(issuer.name || '株式会社アルバワークス')}</span>
             ${stampImg}
           </div>
           ${issuer.zip ? `<div>〒${comEscape(issuer.zip)}</div>` : ''}
@@ -49259,15 +49285,15 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
         </div>
       </div>
 
-      <table style="width:100%; border-collapse: collapse; margin-bottom: 16px; font-size: 11.5px; border: 1px solid #cbd5e1;">
+      <table style="width:100%; border-collapse: collapse; ${tableMb} font-size: 11px; border: 1px solid #cbd5e1;">
         <thead style="display:table-header-group;">
           <tr style="background:#1e3a8a; color:#ffffff;">
-            <th style="padding:8px 5px; width:30px; text-align:center; font-weight:700;">No</th>
-            <th style="padding:8px 6px; width:78px; text-align:center; font-weight:700; white-space:nowrap;">計上日</th>
-            <th style="padding:8px 10px; text-align:left; font-weight:700;">得意先・対象品目 / 伝票番号</th>
-            <th style="padding:8px 8px; width:86px; text-align:right; font-weight:700; white-space:nowrap;">売上(税抜)</th>
-            <th style="padding:8px 6px; width:58px; text-align:center; font-weight:700; white-space:nowrap;">率/定額</th>
-            <th style="padding:8px 8px; width:92px; text-align:right; font-weight:700; white-space:nowrap;">報酬金額</th>
+            <th style="padding:6px 4px; width:28px; text-align:center; font-weight:700;">No</th>
+            <th style="padding:6px 5px; width:74px; text-align:center; font-weight:700; white-space:nowrap;">計上日</th>
+            <th style="padding:6px 8px; text-align:left; font-weight:700;">得意先・対象品目 / 伝票番号</th>
+            <th style="padding:6px 6px; width:82px; text-align:right; font-weight:700; white-space:nowrap;">売上(税抜)</th>
+            <th style="padding:6px 5px; width:54px; text-align:center; font-weight:700; white-space:nowrap;">率/定額</th>
+            <th style="padding:6px 6px; width:86px; text-align:right; font-weight:700; white-space:nowrap;">報酬金額</th>
           </tr>
         </thead>
         <tbody>
@@ -49275,49 +49301,49 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
         </tbody>
       </table>
 
-      <div style="display:flex; justify-content:space-between; gap:16px; align-items:flex-start; break-inside:avoid; page-break-inside:avoid;">
-        <div style="flex:1; font-size: 11px; color: #334155;">
+      <div style="display:flex; justify-content:space-between; gap:14px; align-items:flex-start; break-inside:avoid; page-break-inside:avoid;">
+        <div style="flex:1; font-size: 10.5px; color: #334155;">
           ${rec.agentBankInfo ? `
-            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; margin-bottom:8px; background:#f8fafc;">
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:6px 9px; margin-bottom:6px; background:#f8fafc;">
               <div style="font-weight:700; color:#1e293b; margin-bottom:2px;">【お振込先口座】</div>
               <div style="white-space:pre-wrap;">${comEscape(rec.agentBankInfo)}</div>
             </div>
           ` : ''}
           ${rec.notes ? `
-            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px;">
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:6px 9px;">
               <div style="font-weight:700; color:#1e293b; margin-bottom:2px;">【備考・連絡事項】</div>
               <div style="white-space:pre-wrap;">${comEscape(rec.notes)}</div>
             </div>
           ` : ''}
         </div>
 
-        <table style="width: 260px; border-collapse: collapse; font-size: 11.5px; border: 1px solid #cbd5e1;">
+        <table style="width: 245px; border-collapse: collapse; font-size: 11px; border: 1px solid #cbd5e1;">
           ${rec.taxMode === 'exempt' ? `
           <tr>
-            <td style="padding:7px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額</td>
-            <td style="padding:7px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.subtotalExTax)}</td>
+            <td style="padding:5px 9px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額</td>
+            <td style="padding:5px 9px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.subtotalExTax)}</td>
           </tr>
           ` : `
           <tr>
-            <td style="padding:7px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額（税抜）</td>
-            <td style="padding:7px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.subtotalExTax)}</td>
+            <td style="padding:5px 9px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">報酬金額（税抜）</td>
+            <td style="padding:5px 9px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.subtotalExTax)}</td>
           </tr>
           <tr>
-            <td style="padding:7px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">消費税額等（10%）</td>
-            <td style="padding:7px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.taxAmount)}</td>
+            <td style="padding:5px 9px; background:#f8fafc; border-bottom:1px solid #cbd5e1;">消費税額等（10%）</td>
+            <td style="padding:5px 9px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.taxAmount)}</td>
           </tr>
           <tr>
-            <td style="padding:7px 10px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">税込報酬合計</td>
-            <td style="padding:7px 10px; background:#f1f5f9; text-align:right; font-weight:800; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.grossAmount)}</td>
+            <td style="padding:5px 9px; background:#f1f5f9; font-weight:700; border-bottom:1px solid #cbd5e1;">税込報酬合計</td>
+            <td style="padding:5px 9px; background:#f1f5f9; text-align:right; font-weight:800; border-bottom:1px solid #cbd5e1; font-variant-numeric:tabular-nums;">${comFmtYen(s.grossAmount)}</td>
           </tr>
           `}
           <tr>
-            <td style="padding:7px 10px; background:#f8fafc; border-bottom:1px solid #cbd5e1; color:#b91c1c;">源泉徴収税額</td>
-            <td style="padding:7px 10px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; color:#b91c1c; font-variant-numeric:tabular-nums;">${s.withholdingAmount > 0 ? `- ${comFmtYen(s.withholdingAmount)}` : '¥0'}</td>
+            <td style="padding:5px 9px; background:#f8fafc; border-bottom:1px solid #cbd5e1; color:#b91c1c;">源泉徴収税額</td>
+            <td style="padding:5px 9px; text-align:right; font-weight:700; border-bottom:1px solid #cbd5e1; color:#b91c1c; font-variant-numeric:tabular-nums;">${s.withholdingAmount > 0 ? `- ${comFmtYen(s.withholdingAmount)}` : '¥0'}</td>
           </tr>
           <tr>
-            <td style="padding:8px 10px; background:#1e3a8a; color:#ffffff; font-weight:800;">差引お支払金額</td>
-            <td style="padding:8px 10px; background:#1e3a8a; color:#ffffff; text-align:right; font-weight:900; font-size:13px; font-variant-numeric:tabular-nums;">${comFmtYen(s.netPayAmount)}</td>
+            <td style="padding:7px 9px; background:#1e3a8a; color:#ffffff; font-weight:800;">差引お支払金額</td>
+            <td style="padding:7px 9px; background:#1e3a8a; color:#ffffff; text-align:right; font-weight:900; font-size:12.5px; font-variant-numeric:tabular-nums;">${comFmtYen(s.netPayAmount)}</td>
           </tr>
         </table>
       </div>
@@ -49327,11 +49353,11 @@ function buildCommissionStatementBodyHtml(rec, summary, isForPrint = false) {
 function printCommissionStatement(record = null) {
   const target = record || syncRecordFromForm();
   const s = calculateCommissionSummary(target);
-  console.log('【営業マージン印刷】A4支払い明細書生成開始', { docNumber: target.docNumber, agentName: target.agentName, netPayAmount: s.netPayAmount });
+  console.log('【営業マージン印刷】A4支払い明細書生成開始', { docNumber: target.docNumber, agentName: target.agentName, netPayAmount: s.netPayAmount, lineCount: (target.lines || []).length });
 
   const docTitle = `支払い明細書_${target.docNumber || ''}_${target.agentName || '外部営業担当'}`;
   const bodyHtml = buildCommissionStatementBodyHtml(target, s, true);
-  const win = window.open('', '_blank', 'width=920,height=1050');
+  const win = window.open('', '_blank', 'width=940,height=1080');
   if (!win) {
     alert('ポップアップがブロックされました。ブラウザのポップアップ許可を有効にして再度お試しください。');
     return;
@@ -49342,33 +49368,67 @@ function printCommissionStatement(record = null) {
   <meta charset="UTF-8">
   <title>${comEscape(docTitle)}</title>
   <style>
-    @page { size: A4 portrait; margin: 8mm; }
+    @page { size: A4 portrait; margin: 6mm 7mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; padding: 0; background: #e2e8f0; display: flex; flex-direction: column; align-items: center; }
-    .print-toolbar { width: 100%; background: #1e293b; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; font-size: 13px; }
+    .print-toolbar { width: 100%; background: #1e293b; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; font-size: 13px; gap: 12px; flex-wrap: wrap; }
     .print-toolbar button { background: #2563eb; color: #fff; border: none; padding: 6px 16px; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 13px; }
-    .sheet-wrapper { width: 210mm; min-height: 277mm; background: #ffffff; margin: 16px auto; box-shadow: 0 4px 16px rgba(0,0,0,0.18); }
+    .sheet-wrapper { width: 196mm; background: #ffffff; margin: 16px auto; box-shadow: 0 4px 16px rgba(0,0,0,0.18); overflow: hidden; }
     thead { display: table-header-group; }
     tr { break-inside: avoid; page-break-inside: avoid; }
     @media print {
       body { background: #ffffff; }
       .print-toolbar { display: none !important; }
-      .sheet-wrapper { width: 100%; min-height: auto; margin: 0; box-shadow: none; }
+      .sheet-wrapper { width: 100%; height: auto; margin: 0; box-shadow: none; overflow: visible; }
     }
   </style>
 </head>
 <body>
   <div class="print-toolbar">
-    <span>📄 ${comEscape(docTitle)}</span>
-    <div style="display:flex; gap:8px;">
+    <div style="display:flex; align-items:center; gap:12px;">
+      <span>📄 ${comEscape(docTitle)}</span>
+      <span id="fitScaleBadge" style="font-size:11px; background:#0f172a; color:#38bdf8; padding:3px 8px; border-radius:9999px; font-weight:700;">計算中...</span>
+    </div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; font-size:12px;">
+        <input type="checkbox" id="chkFitA4OnePage" checked style="width:15px; height:15px;">
+        A4 1ページに自動フィット
+      </label>
       <button onclick="window.print()">🖨️ 印刷 / PDFとして保存</button>
       <button onclick="window.close()" style="background:#475569;">閉じる</button>
     </div>
   </div>
-  <div class="sheet-wrapper">${bodyHtml}</div>
+  <div class="sheet-wrapper" id="sheetWrapper">${bodyHtml}</div>
   <script>
+    function applyA4Fit() {
+      var chk = document.getElementById('chkFitA4OnePage');
+      var root = document.getElementById('commissionPrintRoot');
+      var badge = document.getElementById('fitScaleBadge');
+      if (!root) return;
+      root.style.zoom = '1';
+      root.style.transform = '';
+      root.style.width = '';
+      if (!chk || !chk.checked) {
+        if (badge) badge.textContent = '原寸 (100%)';
+        return;
+      }
+      // A4縦 (297mm) - 上下margin(12mm) = 285mm ≒ 1077px (安全係数で1045pxを上限とする)
+      var maxPx = 1045;
+      var actualH = root.scrollHeight;
+      if (actualH > maxPx) {
+        var scale = Math.max(0.52, Math.floor((maxPx / actualH) * 1000) / 1000);
+        root.style.zoom = String(scale);
+        root.style.width = (100 / scale).toFixed(3) + '%';
+        if (badge) badge.textContent = 'A4 1枚収容フィット (' + Math.round(scale * 100) + '%)';
+      } else {
+        if (badge) badge.textContent = 'A4 1枚収容 OK (100%)';
+      }
+    }
     window.addEventListener('load', function() {
-      setTimeout(function() { window.print(); }, 250);
+      applyA4Fit();
+      var chk = document.getElementById('chkFitA4OnePage');
+      if (chk) chk.addEventListener('change', applyA4Fit);
+      setTimeout(function() { window.print(); }, 300);
     });
   </script>
 </body>
