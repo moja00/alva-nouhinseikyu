@@ -49755,14 +49755,45 @@ function collectAlreadyUsedInvoiceMap(excludeRecordId = '') {
   return { docUsedMap, lineUsedMap };
 }
 
+function calcDocSubtotalExTax(doc) {
+  if (!doc) return 0;
+  const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
+  if (itemsArr.length > 0) {
+    return itemsArr.reduce((acc, it) => {
+      if (!it) return acc;
+      const qty = Number(it.quantity !== undefined && it.quantity !== null && it.quantity !== '' ? it.quantity : 1);
+      const unitPrice = Number(it.unitPrice || 0);
+      const amt = (it.amount !== undefined && it.amount !== null && it.unitPrice === undefined)
+        ? Math.round(Number(it.amount) || 0)
+        : Math.round(qty * unitPrice);
+      return acc + amt;
+    }, 0);
+  }
+  const totals = doc.totals || {};
+  return Math.round(Number(totals.subtotal ?? doc.subtotal ?? doc.totalAmount ?? 0));
+}
+
 function getConfirmedSalesInvoicesForPicker() {
   const history = typeof window.getHistoryList === 'function' ? window.getHistoryList(false) : [];
   const checkConfirmed = typeof window.isActiveConfirmedInvoiceDoc === 'function'
     ? window.isActiveConfirmedInvoiceDoc
-    : (d) => d && d.docType === 'invoice' && d.status !== 'draft';
+    : (d) => d && d.docType !== 'estimate' && d.status !== 'draft';
 
   return history
-    .filter(d => d && d.docType === 'invoice' && checkConfirmed(d))
+    .filter(d => {
+      if (!d) return false;
+      const resolvedType = (d.fullDoc && d.fullDoc.docType) || d.docType || 'invoice';
+      if (resolvedType === 'estimate') return false;
+      if (!checkConfirmed(d)) return false;
+      const cName = String(d.clientName || (d.fullDoc && d.fullDoc.client && d.fullDoc.client.name) || '').trim();
+      if (!d.docNumber && !cName) return false;
+      // 納品書(delivery)は社内デモ機・0円無償寄贈を除外し、有償売上納品書（例: 本田塗料店等）を含める
+      if (resolvedType === 'delivery') {
+        if (cName.includes('社内デモ機')) return false;
+        if (calcDocSubtotalExTax(d) <= 0) return false;
+      }
+      return true;
+    })
     .sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || '')));
 }
 
@@ -49857,9 +49888,10 @@ function initPickerLineStates(defaultRate = COMMISSION_DEFAULT_RATE, defaultFixe
 
   docs.forEach(doc => {
     const itemsArr = (doc.fullDoc && Array.isArray(doc.fullDoc.items)) ? doc.fullDoc.items : (doc.items || []);
+    const resolvedClientName = doc.clientName || (doc.fullDoc && doc.fullDoc.client && doc.fullDoc.client.name) || '';
+    const resolvedEndUser = doc.endUserName || (doc.fullDoc && (doc.fullDoc.endUserName || (doc.fullDoc.client && doc.fullDoc.client.endUserName))) || '';
     if (itemsArr.length === 0) {
-      const totals = doc.totals || {};
-      const salesBase = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
+      const salesBase = calcDocSubtotalExTax(doc);
       const key = `${doc.id}__0`;
       const rule = resolveDefaultCommissionRuleForItem({ name: doc.title || '' }, salesBase, defaultRate, defaultFixed);
       invoicePickerLineMap.set(key, {
@@ -49868,10 +49900,10 @@ function initPickerLineStates(defaultRate = COMMISSION_DEFAULT_RATE, defaultFixe
         docLineIndex: 0,
         docNumber: doc.docNumber || '',
         issueDate: doc.issueDate || '',
-        clientName: doc.clientName || '',
-        endUserName: doc.endUserName || '',
+        clientName: resolvedClientName,
+        endUserName: resolvedEndUser,
         title: doc.title || '',
-        itemName: doc.title || '請求書一式',
+        itemName: doc.title || '伝票一式',
         quantity: 1,
         unit: '式',
         unitPrice: salesBase,
@@ -49903,8 +49935,8 @@ function initPickerLineStates(defaultRate = COMMISSION_DEFAULT_RATE, defaultFixe
         docLineIndex: idx,
         docNumber: doc.docNumber || '',
         issueDate: doc.issueDate || '',
-        clientName: doc.clientName || '',
-        endUserName: doc.endUserName || '',
+        clientName: resolvedClientName,
+        endUserName: resolvedEndUser,
         title: doc.title || '',
         itemName: it.name || `明細 ${idx + 1}`,
         quantity: qty,
@@ -49964,9 +49996,11 @@ function renderCommissionInvoicePickerList() {
     docs = docs.filter(d => {
       const itemsText = ((d.fullDoc && Array.isArray(d.fullDoc.items)) ? d.fullDoc.items : (d.items || []))
         .map(it => `${it.name || ''} ${it.notes || ''}`).join(' ').toLowerCase();
+      const cName = String(d.clientName || (d.fullDoc && d.fullDoc.client && d.fullDoc.client.name) || '');
+      const eName = String(d.endUserName || (d.fullDoc && (d.fullDoc.endUserName || (d.fullDoc.client && d.fullDoc.client.endUserName))) || '');
       return String(d.docNumber || '').toLowerCase().includes(query) ||
-        String(d.clientName || '').toLowerCase().includes(query) ||
-        String(d.endUserName || '').toLowerCase().includes(query) ||
+        cName.toLowerCase().includes(query) ||
+        eName.toLowerCase().includes(query) ||
         String(d.title || '').toLowerCase().includes(query) ||
         itemsText.includes(query);
     });
@@ -49994,8 +50028,15 @@ function renderCommissionInvoicePickerList() {
   const rowsHtml = [];
   docs.forEach(doc => {
     const docId = doc.id;
-    const totals = doc.totals || {};
-    const subtotalExTax = Math.round(Number(totals.subtotal ?? doc.totalAmount ?? 0));
+    const subtotalExTax = calcDocSubtotalExTax(doc);
+    const resolvedType = (doc.fullDoc && doc.fullDoc.docType) || doc.docType || 'invoice';
+    const typeBadge = resolvedType === 'delivery'
+      ? `<span style="font-size:10px; font-weight:800; padding:1px 6px; border-radius:4px; background:#ecfdf5; color:#047857; border:1px solid #a7f3d0;">納品書</span>`
+      : resolvedType === 'receipt'
+        ? `<span style="font-size:10px; font-weight:800; padding:1px 6px; border-radius:4px; background:#fef3c7; color:#b45309; border:1px solid #fde68a;">領収書</span>`
+        : `<span style="font-size:10px; font-weight:800; padding:1px 6px; border-radius:4px; background:#dbeafe; color:#1d4ed8; border:1px solid #bfdbfe;">請求書</span>`;
+    const dispClient = doc.clientName || (doc.fullDoc && doc.fullDoc.client && doc.fullDoc.client.name) || '-';
+    const dispEndUser = doc.endUserName || (doc.fullDoc && (doc.fullDoc.endUserName || (doc.fullDoc.client && doc.fullDoc.client.endUserName))) || '';
     const docKeys = invoicePickerOrderedKeys.filter(k => k.startsWith(`${docId}__`));
     const allChecked = docKeys.length > 0 && docKeys.every(k => invoicePickerLineMap.get(k)?.checked);
     const wholeUsedElsewhere = docUsedMap.get(docId);
@@ -50006,15 +50047,16 @@ function renderCommissionInvoicePickerList() {
         <td style="padding:7px 8px; text-align:center;">
           <button type="button" class="btn btn-secondary btn-xs com-picker-toggle-doc" data-doc-id="${comEscape(docId)}"
             style="font-size:10px; padding:2px 5px; font-weight:700; ${allChecked ? 'background:#2563eb; color:#fff; border-color:#2563eb;' : ''}"
-            title="この請求書の全明細を選択/解除">${allChecked ? '解除' : '全選'}</button>
+            title="この伝票の全明細を選択/解除">${allChecked ? '解除' : '全選'}</button>
         </td>
         <td colspan="5" style="padding:7px 10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <span style="font-weight:800; color:#1e3a8a;">📄 ${comEscape(doc.docNumber || '-')}</span>
+              ${typeBadge}
+              <span style="font-weight:800; color:#1e3a8a;">${comEscape(doc.docNumber || '-')}</span>
               <span style="font-size:11px; color:#475569;">${comEscape(doc.issueDate || '-')}</span>
-              <span style="font-weight:700; color:#0f172a;">${comEscape(doc.clientName || '-')}</span>
-              ${doc.endUserName ? `<span style="font-size:11px; color:#047857; font-weight:600;">(ユーザー: ${comEscape(doc.endUserName)})</span>` : ''}
+              <span style="font-weight:700; color:#0f172a;">${comEscape(dispClient)}</span>
+              ${dispEndUser ? `<span style="font-size:11px; color:#047857; font-weight:600;">(ユーザー: ${comEscape(dispEndUser)})</span>` : ''}
               ${doc.title ? `<span style="font-size:11px; color:#334155;">〔${comEscape(doc.title)}〕</span>` : ''}
               ${(wholeUsedElsewhere && wholeUsedElsewhere.length) ? `<span style="font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#fef2f2; color:#dc2626; border:1px solid #fecaca;">⚠️ 伝票単位で引用済: ${comEscape(wholeUsedElsewhere.join(', '))}</span>` : ''}
             </div>
@@ -50512,6 +50554,7 @@ if (typeof window !== 'undefined') {
   window.buildCommissionJournalPayload = buildCommissionJournalPayload;
   window.isDp5000CommissionTarget = isDp5000CommissionTarget;
   window.resolveDefaultCommissionRuleForItem = resolveDefaultCommissionRuleForItem;
+  window.getConfirmedSalesInvoicesForPicker = getConfirmedSalesInvoicesForPicker;
   window.printCommissionStatement = printCommissionStatement;
   window.closeCommissionAgentModal = closeCommissionAgentModal;
   window.closeCommissionInvoicePicker = closeCommissionInvoicePicker;
