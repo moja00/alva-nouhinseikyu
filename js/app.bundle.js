@@ -28256,7 +28256,7 @@ function normalizeDualItemKey(str) {
 }
 
 /**
- * 在庫品目・商品マスタから「社内呼称」と「先方・海外呼称」を両方併記するラベル情報を生成
+ * 在庫品目・商品マスタから「社内呼称」と「先方品番」のみを簡潔に併記するラベル情報を生成
  */
 function buildDualItemDisplayInfo(invItem, masterItem) {
   const rawSalesName = (masterItem && masterItem.name) || (invItem && invItem.name) || '';
@@ -28268,36 +28268,27 @@ function buildDualItemDisplayInfo(invItem, masterItem) {
 
   const normSalesName = normalizeDualItemKey(salesName);
   const normSalesSku = normalizeDualItemKey(salesSku);
-  const internalPart = (salesSku && !normSalesName.includes(normSalesSku))
-    ? `[${salesSku}] ${salesName}`
-    : salesName;
+  const normOrderSku = normalizeDualItemKey(orderSku);
 
-  const partnerTitle = orderName || nameEn || '';
-  const partnerSku = orderSku || '';
-  const normPartnerSku = normalizeDualItemKey(partnerSku);
-  const normPartnerTitle = normalizeDualItemKey(partnerTitle);
+  const internalPart = salesName;
+  const hasDistinctOrderSku = Boolean(
+    orderSku &&
+    normOrderSku !== normSalesSku &&
+    !normSalesName.includes(normOrderSku)
+  );
 
-  const hasDistinctSku = Boolean(partnerSku && normPartnerSku !== normSalesSku);
-  const hasDistinctName = Boolean(partnerTitle && normPartnerTitle !== normSalesName);
-  const shortPartnerTitle = partnerTitle.length > 48 ? `${partnerTitle.slice(0, 48)}…` : partnerTitle;
-  const partnerTypeLabel = (orderName || orderSku) ? '先方' : (nameEn ? '英語' : '');
-
-  let partnerPart = '';
-  if (hasDistinctSku && hasDistinctName) {
-    partnerPart = `[${partnerSku}] ${shortPartnerTitle}`;
-  } else if (hasDistinctSku) {
-    partnerPart = `[${partnerSku}]${shortPartnerTitle ? ' ' + shortPartnerTitle : ''}`;
-  } else if (hasDistinctName) {
-    partnerPart = shortPartnerTitle;
-  }
-
-  const dualLabel = partnerPart
-    ? `社内: ${internalPart} ⇄ ${partnerTypeLabel}: ${partnerPart}`
+  const dualLabel = hasDistinctOrderSku
+    ? `${internalPart} ⇄ 先方: ${orderSku}`
     : internalPart;
 
-  const partnerBadgeText = partnerPart
-    ? `${partnerTypeLabel}: ${(partnerSku ? `[${partnerSku}] ` : '') + (partnerTitle || '')}`.trim()
+  const partnerBadgeText = hasDistinctOrderSku
+    ? `先方品番: ${orderSku}`
     : '';
+
+  const fullDesc = orderName || nameEn || '';
+  const tooltipText = (fullDesc && normalizeDualItemKey(fullDesc) !== normSalesName)
+    ? `${dualLabel}\n(${fullDesc})`
+    : dualLabel;
 
   return {
     salesName,
@@ -28306,10 +28297,11 @@ function buildDualItemDisplayInfo(invItem, masterItem) {
     orderName,
     nameEn,
     internalPart,
-    partnerPart,
-    partnerTypeLabel,
+    partnerPart: hasDistinctOrderSku ? orderSku : '',
+    partnerTypeLabel: hasDistinctOrderSku ? '先方' : '',
     dualLabel,
-    partnerBadgeText
+    partnerBadgeText,
+    tooltipText
   };
 }
 window.buildDualItemDisplayInfo = buildDualItemDisplayInfo;
@@ -28365,6 +28357,7 @@ function getPoMasterCatalogOptions() {
       internalLabel: info.internalPart,
       displayLabel: info.dualLabel,
       partnerBadgeText: info.partnerBadgeText,
+      tooltipText: info.tooltipText,
       category: (it && it.category) || (invMatch && invMatch.category) || '',
       isPurchaseItem: isPurch,
       orderCurrency: (it && it.orderCurrency) || 'JPY',
@@ -28527,8 +28520,8 @@ function renderPoItemRows() {
   const tbody = document.getElementById('poItemRowsTbody');
   if (!tbody) return;
   const catalog = getPoMasterCatalogOptions();
-  const optionsHtml = `<option value="">-- マスタ引用（社内 ⇄ 先方） --</option>` + catalog.map(c =>
-    `<option value="${escapeHtml(c.id)}" title="${escapeHtml(c.displayLabel)}">${escapeHtml(c.displayLabel)}</option>`
+  const optionsHtml = `<option value="">-- マスタ引用（社内 ⇄ 先方品番） --</option>` + catalog.map(c =>
+    `<option value="${escapeHtml(c.id)}" title="${escapeHtml(c.tooltipText || c.displayLabel)}">${escapeHtml(c.displayLabel)}</option>`
   ).join('');
 
   const findMatchedCatalog = (r) => {
@@ -28548,7 +28541,7 @@ function renderPoItemRows() {
   tbody.innerHTML = currentPoItemRows.map(r => {
     const matched = findMatchedCatalog(r);
     const dualHintHtml = matched
-      ? `<div style="font-size: 0.68rem; color: #0369a1; margin-top: 3px; line-height: 1.25; word-break: break-word;" title="${escapeHtml(matched.displayLabel)}">📌 社内: ${escapeHtml(matched.internalLabel)}${matched.partnerBadgeText ? ` <span style="color:#64748b;">(${escapeHtml(matched.partnerBadgeText)})</span>` : ''}</div>`
+      ? `<div style="font-size: 0.68rem; color: #0369a1; margin-top: 3px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(matched.tooltipText || matched.displayLabel)}">📌 社内: ${escapeHtml(matched.internalLabel)}${matched.partnerBadgeText ? ` <span style="color:#64748b;">/ ${escapeHtml(matched.partnerBadgeText)}</span>` : ''}</div>`
       : '';
     return `
     <tr data-po-row-id="${r.rowId}" style="border-bottom: 1px solid #e2e8f0;">
@@ -32937,7 +32930,7 @@ function renderLotItemRows() {
           data-is-bundle="${isBundle ? '1' : '0'}"
           data-has-serial="${isSerial ? '1' : '0'}"
           data-unit-cost="${Number(item.unitCost || item.cost) || 0}"
-          title="${escapeHtml(info.dualLabel)}"
+          title="${escapeHtml(info.tooltipText || info.dualLabel)}"
           ${item.id === r.itemId ? 'selected' : ''}>
           ${bundlePrefix}${escapeHtml(info.dualLabel)} ${serialSuffix} [現在庫: ${item.currentStock}${item.unit || '個'}]
         </option>
@@ -32945,14 +32938,14 @@ function renderLotItemRows() {
     }).join('');
 
     const partnerSubHint = (selectedDualInfo && selectedDualInfo.partnerBadgeText)
-      ? `<div style="font-size: 0.68rem; color: #0369a1; margin-top: 2px; line-height: 1.25; word-break: break-word;" title="${escapeHtml(selectedDualInfo.partnerBadgeText)}">🏷️ ${escapeHtml(selectedDualInfo.partnerBadgeText)}</div>`
+      ? `<div style="font-size: 0.68rem; color: #0369a1; margin-top: 2px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(selectedDualInfo.tooltipText || selectedDualInfo.partnerBadgeText)}">🏷️ ${escapeHtml(selectedDualInfo.partnerBadgeText)}</div>`
       : '';
 
     html += `
       <tr data-row-id="${r.rowId}" style="border-bottom: 1px solid #e2e8f0;">
         <td style="padding: 4px 2px; text-align: center; color: #64748b; font-weight: 700; font-size: 0.75rem;">${idx + 1}</td>
         <td style="padding: 4px 6px;">
-          <select class="form-select lot-item-select" data-row-id="${r.rowId}" style="font-size: 0.775rem; font-weight: 600; width: 100%; padding: 3px 6px;" title="${escapeHtml(selectedDualInfo ? selectedDualInfo.dualLabel : '')}">
+          <select class="form-select lot-item-select" data-row-id="${r.rowId}" style="font-size: 0.775rem; font-weight: 600; width: 100%; padding: 3px 6px;" title="${escapeHtml(selectedDualInfo ? (selectedDualInfo.tooltipText || selectedDualInfo.dualLabel) : '')}">
             ${optionsHtml}
           </select>
           ${partnerSubHint}
