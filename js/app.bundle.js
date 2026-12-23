@@ -28246,6 +28246,74 @@ function buildPoDocumentHtml(po) {
 }
 window.buildPoDocumentHtml = buildPoDocumentHtml;
 
+function normalizeDualItemKey(str) {
+  return String(str || '')
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/[\s\u3000]+/g, ' ')
+    .replace(/[\u2212\uFF0D―‐]/g, '-')
+    .trim()
+    .toUpperCase();
+}
+
+/**
+ * 在庫品目・商品マスタから「社内呼称」と「先方・海外呼称」を両方併記するラベル情報を生成
+ */
+function buildDualItemDisplayInfo(invItem, masterItem) {
+  const rawSalesName = (masterItem && masterItem.name) || (invItem && invItem.name) || '';
+  const salesName = String(rawSalesName).replace(/[\s\u3000]+/g, ' ').trim();
+  const salesSku = String((invItem && invItem.sku) || (masterItem && (masterItem.sku || masterItem.code)) || '').trim();
+  const orderSku = String((masterItem && masterItem.orderSku) || (invItem && invItem.orderSku) || '').trim();
+  const orderName = String((masterItem && masterItem.orderName) || (invItem && invItem.orderName) || '').trim();
+  const nameEn = String((masterItem && masterItem.nameEn) || (invItem && invItem.nameEn) || '').trim();
+
+  const normSalesName = normalizeDualItemKey(salesName);
+  const normSalesSku = normalizeDualItemKey(salesSku);
+  const internalPart = (salesSku && !normSalesName.includes(normSalesSku))
+    ? `[${salesSku}] ${salesName}`
+    : salesName;
+
+  const partnerTitle = orderName || nameEn || '';
+  const partnerSku = orderSku || '';
+  const normPartnerSku = normalizeDualItemKey(partnerSku);
+  const normPartnerTitle = normalizeDualItemKey(partnerTitle);
+
+  const hasDistinctSku = Boolean(partnerSku && normPartnerSku !== normSalesSku);
+  const hasDistinctName = Boolean(partnerTitle && normPartnerTitle !== normSalesName);
+  const shortPartnerTitle = partnerTitle.length > 48 ? `${partnerTitle.slice(0, 48)}…` : partnerTitle;
+  const partnerTypeLabel = (orderName || orderSku) ? '先方' : (nameEn ? '英語' : '');
+
+  let partnerPart = '';
+  if (hasDistinctSku && hasDistinctName) {
+    partnerPart = `[${partnerSku}] ${shortPartnerTitle}`;
+  } else if (hasDistinctSku) {
+    partnerPart = `[${partnerSku}]${shortPartnerTitle ? ' ' + shortPartnerTitle : ''}`;
+  } else if (hasDistinctName) {
+    partnerPart = shortPartnerTitle;
+  }
+
+  const dualLabel = partnerPart
+    ? `社内: ${internalPart} ⇄ ${partnerTypeLabel}: ${partnerPart}`
+    : internalPart;
+
+  const partnerBadgeText = partnerPart
+    ? `${partnerTypeLabel}: ${(partnerSku ? `[${partnerSku}] ` : '') + (partnerTitle || '')}`.trim()
+    : '';
+
+  return {
+    salesName,
+    salesSku,
+    orderSku,
+    orderName,
+    nameEn,
+    internalPart,
+    partnerPart,
+    partnerTypeLabel,
+    dualLabel,
+    partnerBadgeText
+  };
+}
+window.buildDualItemDisplayInfo = buildDualItemDisplayInfo;
+
 function getPoMasterCatalogOptions() {
   const invList = typeof getInventoryList === 'function' ? getInventoryList() : [];
   const itemList = typeof getItemMasterList === 'function' ? getItemMasterList() : [];
@@ -28255,81 +28323,82 @@ function getPoMasterCatalogOptions() {
     return c.includes('発注') || c.includes('仕入');
   };
 
-  // 商品マスタを名前・ID・品番で引けるようインデックス化
+  // 商品マスタをID・正規化名・品番で引けるようインデックス化
   const itemById = new Map();
-  const itemByName = new Map();
+  const itemByNormName = new Map();
   itemList.forEach(it => {
     if (!it || !it.name) return;
     if (it.id) itemById.set(it.id, it);
-    itemByName.set(String(it.name).trim(), it);
+    const nk = normalizeDualItemKey(it.name);
+    if (nk && !itemByNormName.has(nk)) itemByNormName.set(nk, it);
   });
 
   const entries = [];
-  const addedNames = new Set();
+  const addedNormNames = new Set();
+  const addedIds = new Set();
+
+  const registerEntry = (invMatch, it) => {
+    const info = buildDualItemDisplayInfo(invMatch, it);
+    const normKey = normalizeDualItemKey(info.salesName);
+    const primaryId = (invMatch && invMatch.id) || (it && it.id) || normKey;
+    if (!normKey || addedNormNames.has(normKey) || (primaryId && addedIds.has(primaryId))) return;
+    addedNormNames.add(normKey);
+    if (primaryId) addedIds.add(primaryId);
+    if (it && it.id) addedIds.add(it.id);
+    if (invMatch && invMatch.id) addedIds.add(invMatch.id);
+
+    const isPurch = it ? (isPurchaseCategory(it.category) || Boolean(it.orderSku) || Boolean(it.orderName) || Number(it.orderPrice) > 0) : false;
+    const resolvedPrice = (it && Number(it.orderPrice) > 0)
+      ? Number(it.orderPrice)
+      : (it && isPurchaseCategory(it.category)
+        ? (Number(it.unitPrice) || Number(invMatch && invMatch.unitCost) || 0)
+        : (Number(invMatch && invMatch.unitCost) || Number(it && (it.costPrice || it.unitCost || it.unitPrice)) || 0));
+
+    entries.push({
+      id: primaryId,
+      sku: info.orderSku || info.salesSku || '',
+      salesSku: info.salesSku,
+      orderSku: info.orderSku,
+      name: info.orderName || info.salesName,
+      salesName: info.salesName,
+      nameEn: info.nameEn,
+      internalLabel: info.internalPart,
+      displayLabel: info.dualLabel,
+      partnerBadgeText: info.partnerBadgeText,
+      category: (it && it.category) || (invMatch && invMatch.category) || '',
+      isPurchaseItem: isPurch,
+      orderCurrency: (it && it.orderCurrency) || 'JPY',
+      unitCost: resolvedPrice
+    });
+  };
 
   // 1. 商品マスタの「発注用 / 仕入用」カテゴリ、または発注用品番・名称・単価が設定済みの商品を最優先
   itemList.forEach(it => {
     if (!it || !it.name) return;
     const hasCustomOrder = Boolean(it.orderSku) || Boolean(it.orderName) || Number(it.orderPrice) > 0;
     if (!isPurchaseCategory(it.category) && !hasCustomOrder) return;
-    const nameKey = String(it.name).trim();
-    if (addedNames.has(nameKey)) return;
-    addedNames.add(nameKey);
-    const invMatch = invList.find(i => i && (i.itemId === it.id || i.id === it.id || String(i.name || '').trim() === nameKey));
-    const resolvedOrderPrice = Number(it.orderPrice) > 0
-      ? Number(it.orderPrice)
-      : (isPurchaseCategory(it.category) ? (Number(it.unitPrice) || 0) : (Number(invMatch && invMatch.unitCost) || 0));
-    entries.push({
-      id: (invMatch && invMatch.id) || it.id || nameKey,
-      sku: (it.orderSku && it.orderSku.trim()) || it.sku || it.code || (invMatch && invMatch.sku) || '',
-      salesSku: it.sku || it.code || '',
-      name: (it.orderName && it.orderName.trim()) || it.name,
-      salesName: it.name,
-      category: it.category || '',
-      isPurchaseItem: true,
-      orderCurrency: it.orderCurrency || 'JPY',
-      unitCost: resolvedOrderPrice
-    });
+    const nk = normalizeDualItemKey(it.name);
+    const invMatch = invList.find(i => i && (i.itemId === it.id || i.id === it.id || normalizeDualItemKey(i.name) === nk));
+    registerEntry(invMatch, it);
   });
 
   // 2. 在庫マスタの商品（通常品は在庫マスタの確定仕入原価 unitCost を採用）
   invList.forEach(i => {
     if (!i || !i.name) return;
-    const nameKey = String(i.name).trim();
-    if (addedNames.has(nameKey)) return;
-    addedNames.add(nameKey);
-    const matchedItem = itemById.get(i.itemId) || itemById.get(i.id) || itemByName.get(nameKey);
-    const isPurch = matchedItem && isPurchaseCategory(matchedItem.category);
-    entries.push({
-      id: i.id,
-      sku: i.sku || (matchedItem && (matchedItem.sku || matchedItem.code)) || '',
-      name: i.name,
-      category: (matchedItem && matchedItem.category) || i.category || '',
-      isPurchaseItem: Boolean(isPurch),
-      unitCost: isPurch
-        ? (Number(matchedItem.unitPrice) || Number(i.unitCost) || 0)
-        : (Number(i.unitCost) || Number(matchedItem && (matchedItem.costPrice || matchedItem.unitPrice)) || 0)
-    });
+    const nk = normalizeDualItemKey(i.name);
+    const matchedItem = itemById.get(i.itemId) || itemById.get(i.id) || itemByNormName.get(nk) || null;
+    registerEntry(i, matchedItem);
   });
 
   // 3. 在庫マスタ未登録のその他商品マスタ品目
   itemList.forEach(it => {
     if (!it || !it.name) return;
-    const nameKey = String(it.name).trim();
-    if (addedNames.has(nameKey)) return;
-    addedNames.add(nameKey);
-    entries.push({
-      id: it.id || nameKey,
-      sku: it.sku || it.code || '',
-      name: it.name,
-      category: it.category || '',
-      isPurchaseItem: false,
-      unitCost: Number(it.costPrice || it.unitCost || it.unitPrice) || 0
-    });
+    registerEntry(null, it);
   });
 
   return entries;
 }
+window.getPoMasterCatalogOptions = getPoMasterCatalogOptions;
 
 function populatePoSupplierDatalist(selectedSupplier = null) {
   const quickSel = document.getElementById('poSelectSupplierQuick');
@@ -28458,20 +28527,40 @@ function renderPoItemRows() {
   const tbody = document.getElementById('poItemRowsTbody');
   if (!tbody) return;
   const catalog = getPoMasterCatalogOptions();
-  const optionsHtml = `<option value="">-- マスタ引用 --</option>` + catalog.map(c =>
-    `<option value="${escapeHtml(c.id)}">${escapeHtml((c.sku ? `[${c.sku}] ` : '') + c.name)}</option>`
+  const optionsHtml = `<option value="">-- マスタ引用（社内 ⇄ 先方） --</option>` + catalog.map(c =>
+    `<option value="${escapeHtml(c.id)}" title="${escapeHtml(c.displayLabel)}">${escapeHtml(c.displayLabel)}</option>`
   ).join('');
 
-  tbody.innerHTML = currentPoItemRows.map(r => `
+  const findMatchedCatalog = (r) => {
+    if (r.itemId) {
+      const byId = catalog.find(c => c.id === r.itemId);
+      if (byId) return byId;
+    }
+    const rSkuNorm = normalizeDualItemKey(r.sku);
+    const rNameNorm = normalizeDualItemKey(r.itemName);
+    if (!rSkuNorm && !rNameNorm) return null;
+    return catalog.find(c =>
+      (rSkuNorm && (normalizeDualItemKey(c.orderSku) === rSkuNorm || normalizeDualItemKey(c.salesSku) === rSkuNorm || normalizeDualItemKey(c.sku) === rSkuNorm)) ||
+      (rNameNorm && (normalizeDualItemKey(c.name) === rNameNorm || normalizeDualItemKey(c.salesName) === rNameNorm || normalizeDualItemKey(c.nameEn) === rNameNorm))
+    ) || null;
+  };
+
+  tbody.innerHTML = currentPoItemRows.map(r => {
+    const matched = findMatchedCatalog(r);
+    const dualHintHtml = matched
+      ? `<div style="font-size: 0.68rem; color: #0369a1; margin-top: 3px; line-height: 1.25; word-break: break-word;" title="${escapeHtml(matched.displayLabel)}">📌 社内: ${escapeHtml(matched.internalLabel)}${matched.partnerBadgeText ? ` <span style="color:#64748b;">(${escapeHtml(matched.partnerBadgeText)})</span>` : ''}</div>`
+      : '';
+    return `
     <tr data-po-row-id="${r.rowId}" style="border-bottom: 1px solid #e2e8f0;">
-      <td style="padding: 4px 5px;">
-        <select class="form-select po-row-master-select" data-row-id="${r.rowId}" style="font-size: 0.7rem; padding: 2px 4px; margin-bottom: 3px; height: 24px;">
+      <td style="padding: 4px 5px; vertical-align: top;">
+        <select class="form-select po-row-master-select" data-row-id="${r.rowId}" style="font-size: 0.7rem; padding: 2px 4px; margin-bottom: 3px; height: 24px;" title="${escapeHtml(matched ? matched.displayLabel : '社内呼称・先方呼称から選択')}">
           ${optionsHtml}
         </select>
         <input type="text" class="form-input po-row-sku" data-row-id="${r.rowId}" value="${escapeHtml(r.sku || '')}" placeholder="品番 (例: PP-10)" style="font-size: 0.75rem; font-family: monospace; padding: 3px 5px; height: 26px;">
       </td>
-      <td style="padding: 4px 5px; vertical-align: bottom;">
+      <td style="padding: 4px 5px; vertical-align: top;">
         <input type="text" class="form-input po-row-name" data-row-id="${r.rowId}" value="${escapeHtml(r.itemName || '')}" placeholder="商品名を入力..." style="font-size: 0.78rem; padding: 3px 6px; height: 28px;">
+        ${dualHintHtml}
       </td>
       <td style="padding: 4px 5px; vertical-align: bottom;">
         <input type="text" inputmode="numeric" class="form-input po-row-qty" data-row-id="${r.rowId}" value="${r.qty ? escapeHtml(String(r.qty)) : ''}" placeholder="1" onfocus="this.select()" style="font-size: 0.78rem; font-family: monospace; text-align: right; padding: 3px 5px; height: 28px;">
@@ -28486,13 +28575,16 @@ function renderPoItemRows() {
         <button type="button" class="btn-po-remove-row" data-row-id="${r.rowId}" style="background: none; border: none; color: #ef4444; cursor: pointer; font-size: 0.9rem;" title="行を削除">✕</button>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 
-  // 既存 itemId があればマスタ select に反映
+  // 既存 itemId（または品番/名称一致）があればマスタ select に反映
   currentPoItemRows.forEach(r => {
-    if (r.itemId) {
+    const matched = findMatchedCatalog(r);
+    const targetVal = matched ? matched.id : r.itemId;
+    if (targetVal) {
       const sel = tbody.querySelector(`.po-row-master-select[data-row-id="${r.rowId}"]`);
-      if (sel) sel.value = r.itemId;
+      if (sel) sel.value = targetVal;
     }
   });
 
@@ -29035,11 +29127,11 @@ function initPurchaseOrderEvents() {
       const found = catalog.find(c => c.id === sel.value);
       if (row && found) {
         row.itemId = found.id;
-        row.sku = found.sku || row.sku;
+        row.sku = found.orderSku || found.sku || found.salesSku || row.sku;
         const isOvsMode = (document.querySelector('input[name="poRegionType"]:checked')?.value === 'overseas');
         const allMasterItems = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
-        const rawMaster = allMasterItems.find(m => m && (m.id === found.id || `inv_${m.id}` === found.id || (m.name && m.name.trim() === (found.salesName || found.name))));
-        row.itemName = (isOvsMode && rawMaster && rawMaster.nameEn) ? rawMaster.nameEn : found.name;
+        const rawMaster = allMasterItems.find(m => m && (m.id === found.id || `inv_${m.id}` === found.id || normalizeDualItemKey(m.name) === normalizeDualItemKey(found.salesName || found.name)));
+        row.itemName = (isOvsMode && rawMaster && rawMaster.nameEn) ? rawMaster.nameEn : (found.name || found.salesName);
         row.unit = (rawMaster && rawMaster.unit) || row.unit || '個';
         row.unitEn = (rawMaster && rawMaster.unitEn) || row.unitEn || '';
         const currSel = document.getElementById('poSelectCurrency');
@@ -32790,6 +32882,21 @@ function renderLotItemRows() {
   if (!DOM.lotItemsTableBody) return;
   const singleItems = getSingleItemList();
   const sym = typeof getLotCurrencySymbol === 'function' ? getLotCurrencySymbol() : '€';
+  const masterItems = typeof getItemMasterList === 'function' ? getItemMasterList(false) : [];
+  const masterById = new Map();
+  const masterByNormName = new Map();
+  masterItems.forEach(m => {
+    if (!m) return;
+    if (m.id) masterById.set(m.id, m);
+    if (m.name) {
+      const nk = normalizeDualItemKey(m.name);
+      if (nk && !masterByNormName.has(nk)) masterByNormName.set(nk, m);
+    }
+  });
+  const resolveMasterForInv = (inv) => {
+    if (!inv) return null;
+    return masterById.get(inv.itemId) || masterById.get(inv.id) || masterByNormName.get(normalizeDualItemKey(inv.name)) || null;
+  };
 
   let html = '';
   let totalForeignSubtotal = 0;
@@ -32800,7 +32907,8 @@ function renderLotItemRows() {
     const fSubVal = (r.foreignSubtotal !== undefined && r.foreignSubtotal !== null && r.foreignSubtotal > 0) ? r.foreignSubtotal : '';
     totalForeignSubtotal += Number(r.foreignSubtotal) || 0;
 
-    const hasMatchedOption = singleItems.some(item => item && item.id === r.itemId);
+    const matchedInv = singleItems.find(item => item && item.id === r.itemId) || null;
+    const hasMatchedOption = Boolean(matchedInv);
     const legacyFallbackOption = (!hasMatchedOption && (r.itemId || r.itemName))
       ? `<option value="${escapeHtml(r.itemId || '')}"
           data-name="${escapeHtml(r.itemName || '')}"
@@ -32813,11 +32921,14 @@ function renderLotItemRows() {
         </option>`
       : '';
 
+    let selectedDualInfo = null;
     const optionsHtml = legacyFallbackOption + singleItems.map(item => {
       const isBundle = item.type === 'bundle' || isBundleLotRow(item);
       const isSerial = isItemSerialTracked(item);
       const bundlePrefix = isBundle ? '📦【セット仕入】' : '';
       const serialSuffix = isSerial ? '🔢(S/N追跡)' : '';
+      const info = buildDualItemDisplayInfo(item, resolveMasterForInv(item));
+      if (item.id === r.itemId) selectedDualInfo = info;
       return `
         <option value="${item.id}"
           data-name="${escapeHtml(item.name)}"
@@ -32826,19 +32937,25 @@ function renderLotItemRows() {
           data-is-bundle="${isBundle ? '1' : '0'}"
           data-has-serial="${isSerial ? '1' : '0'}"
           data-unit-cost="${Number(item.unitCost || item.cost) || 0}"
+          title="${escapeHtml(info.dualLabel)}"
           ${item.id === r.itemId ? 'selected' : ''}>
-          ${bundlePrefix}${escapeHtml(item.name)} ${serialSuffix} [現在庫: ${item.currentStock}${item.unit || '個'}]
+          ${bundlePrefix}${escapeHtml(info.dualLabel)} ${serialSuffix} [現在庫: ${item.currentStock}${item.unit || '個'}]
         </option>
       `;
     }).join('');
+
+    const partnerSubHint = (selectedDualInfo && selectedDualInfo.partnerBadgeText)
+      ? `<div style="font-size: 0.68rem; color: #0369a1; margin-top: 2px; line-height: 1.25; word-break: break-word;" title="${escapeHtml(selectedDualInfo.partnerBadgeText)}">🏷️ ${escapeHtml(selectedDualInfo.partnerBadgeText)}</div>`
+      : '';
 
     html += `
       <tr data-row-id="${r.rowId}" style="border-bottom: 1px solid #e2e8f0;">
         <td style="padding: 4px 2px; text-align: center; color: #64748b; font-weight: 700; font-size: 0.75rem;">${idx + 1}</td>
         <td style="padding: 4px 6px;">
-          <select class="form-select lot-item-select" data-row-id="${r.rowId}" style="font-size: 0.775rem; font-weight: 600; width: 100%; padding: 3px 6px;">
+          <select class="form-select lot-item-select" data-row-id="${r.rowId}" style="font-size: 0.775rem; font-weight: 600; width: 100%; padding: 3px 6px;" title="${escapeHtml(selectedDualInfo ? selectedDualInfo.dualLabel : '')}">
             ${optionsHtml}
           </select>
+          ${partnerSubHint}
         </td>
         <td style="padding: 4px 4px; text-align: right;">
           <input type="number" class="form-input lot-item-qty" data-row-id="${r.rowId}" min="1" value="${r.qty}" style="font-size: 0.8rem; font-weight: 700; text-align: right; width: 100%; padding: 3px 4px;">
