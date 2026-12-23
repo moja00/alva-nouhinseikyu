@@ -11040,7 +11040,7 @@ function buildPoDocumentHtml(po) {
   const totals = calculatePoTotals(items, taxRate, currency);
 
   const issuer = typeof loadIssuerProfile === 'function' ? (loadIssuerProfile() || {}) : {};
-  const companyJP = issuer.companyName || '株式会社アルバワークス';
+  const companyJP = issuer.name || issuer.companyName || '株式会社アルバワークス';
   const addressJP = issuer.address || '群馬県前橋市下川町63-7';
   const telJP = issuer.tel || '027-289-0367';
   const faxJP = issuer.fax || '027-289-0368';
@@ -11054,12 +11054,13 @@ function buildPoDocumentHtml(po) {
   const clients = typeof getClientMasterList === 'function' ? getClientMasterList() : [];
   const matchedClient = clients.find(c => c && c.name && c.name.trim() === String(po.supplier || '').trim());
 
+  const shouldShowStamp = po.showStamp !== undefined ? Boolean(po.showStamp) : !isOverseas;
   let stampHtml = '';
-  if (po.showStamp && typeof generateCompanyStamp === 'function') {
+  if (shouldShowStamp) {
     try {
-      const stampUrl = generateCompanyStamp(companyJP);
+      const stampUrl = issuer.stampDataUrl || (typeof generateCompanyStamp === 'function' ? generateCompanyStamp(companyJP) : '');
       if (stampUrl) {
-        stampHtml = `<img src="${stampUrl}" alt="社印" style="position: absolute; right: 2px; top: 6px; width: 54px; height: 54px; opacity: 0.78; pointer-events: none;">`;
+        stampHtml = `<img src="${stampUrl}" alt="社印" style="position: absolute; right: -16px; top: 4px; width: 60px; height: 60px; opacity: 0.85; mix-blend-mode: multiply; transform: rotate(-1.5deg); pointer-events: none; z-index: 10;">`;
       }
     } catch (e) { }
   }
@@ -11163,12 +11164,14 @@ function buildPoDocumentHtml(po) {
 
           <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; position: relative;">
             <div style="background: #334155; color: #ffffff; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; padding: 4px 10px;">SHIP TO / BUYER</div>
-            <div style="padding: 8px 10px; font-size: 11px; line-height: 1.55; position: relative;">
-              ${stampHtml}
-              <div style="font-size: 13px; font-weight: 800; color: #0f172a; margin-bottom: 3px;">${escapeHtml(companyEN)}</div>
-              <div style="color: #334155;">${escapeHtml(addressEN)}</div>
-              <div style="color: #475569; font-family: monospace; margin-top: 2px;">TEL: ${escapeHtml(telEN)}</div>
-              <div style="color: #475569; font-family: monospace;">FAX: ${escapeHtml(faxEN)}</div>
+            <div style="padding: 8px 18px 8px 10px; font-size: 11px; line-height: 1.55;">
+              <div style="position: relative; display: inline-block; max-width: 100%;">
+                ${stampHtml}
+                <div style="font-size: 13px; font-weight: 800; color: #0f172a; margin-bottom: 3px; position: relative; z-index: 1;">${escapeHtml(companyEN)}</div>
+                <div style="color: #334155; position: relative; z-index: 1;">${escapeHtml(addressEN)}</div>
+                <div style="color: #475569; font-family: monospace; margin-top: 2px;">TEL: ${escapeHtml(telEN)}</div>
+                <div style="color: #475569; font-family: monospace;">FAX: ${escapeHtml(faxEN)}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -11362,12 +11365,14 @@ function buildPoDocumentHtml(po) {
           </div>
         </div>
 
-        <div style="flex: 0.85; position: relative; padding-top: 8px; padding-left: 10px; font-size: 11px; line-height: 1.65; color: #0f172a;">
-          ${stampHtml}
-          <div style="font-size: 13px; font-weight: 700; margin-bottom: 4px;">${escapeHtml(companyJP)}</div>
-          <div>${escapeHtml(addressJP)}</div>
-          <div style="margin-top: 4px; font-family: monospace;">TEL： ${escapeHtml(telJP)}</div>
-          <div style="font-family: monospace;">FAX： ${escapeHtml(faxJP)}</div>
+        <div style="flex: 0.85; padding-top: 8px; padding-left: 10px; padding-right: 14px; font-size: 11px; line-height: 1.65; color: #0f172a;">
+          <div style="position: relative; display: inline-block; max-width: 100%;">
+            ${stampHtml}
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 4px; position: relative; z-index: 1;">${escapeHtml(companyJP)}</div>
+            <div style="position: relative; z-index: 1;">${escapeHtml(addressJP)}</div>
+            <div style="margin-top: 4px; font-family: monospace;">TEL： ${escapeHtml(telJP)}</div>
+            <div style="font-family: monospace;">FAX： ${escapeHtml(faxJP)}</div>
+          </div>
         </div>
       </div>
 
@@ -11658,6 +11663,7 @@ function switchPoRegionUI(regionType, autoAdjustCurrencyTax = false) {
   const taxSel = document.getElementById('poSelectTaxRate');
   const honSel = document.getElementById('poSelectHonorific');
   const tradeRow = document.getElementById('poTradeTermsRow');
+  const stampChk = document.getElementById('poCheckShowStamp');
 
   if (regionType === 'overseas') {
     if (lblDom) { lblDom.style.border = '1px solid #cbd5e1'; lblDom.style.background = '#ffffff'; lblDom.style.color = '#475569'; }
@@ -11676,6 +11682,7 @@ function switchPoRegionUI(regionType, autoAdjustCurrencyTax = false) {
       if (currSel) currSel.value = 'JPY';
       if (taxSel) taxSel.value = '10';
       if (honSel && !honSel.value) honSel.value = '御中';
+      if (stampChk) stampChk.checked = true;
     }
   }
   updatePoFormTotalsAndPreview();
@@ -11720,7 +11727,7 @@ function openPurchaseOrderModal(poId = null) {
     if (honEl) honEl.value = existing.honorific !== undefined ? existing.honorific : (existing.regionType === 'overseas' ? '' : '御中');
     if (currEl) currEl.value = existing.currency || (existing.regionType === 'overseas' ? 'EUR' : 'JPY');
     if (taxEl) taxEl.value = String(existing.taxRate !== undefined ? existing.taxRate : (existing.regionType === 'overseas' ? 0 : 10));
-    if (stampEl) stampEl.checked = Boolean(existing.showStamp);
+    if (stampEl) stampEl.checked = existing.showStamp !== undefined ? Boolean(existing.showStamp) : (existing.regionType !== 'overseas');
     if (payEl) payEl.value = existing.paymentTerms || '';
     if (incotermEl) incotermEl.value = existing.incoterm !== undefined ? existing.incoterm : 'FOB';
     if (incotermPlaceEl) incotermPlaceEl.value = existing.incotermPlace || '';
@@ -11754,7 +11761,7 @@ function openPurchaseOrderModal(poId = null) {
     if (honEl) honEl.value = '御中';
     if (currEl) currEl.value = 'JPY';
     if (taxEl) taxEl.value = '10';
-    if (stampEl) stampEl.checked = false;
+    if (stampEl) stampEl.checked = true;
     if (payEl) payEl.value = '';
     if (incotermEl) incotermEl.value = 'FOB';
     if (incotermPlaceEl) incotermPlaceEl.value = '';
